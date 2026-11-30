@@ -69,13 +69,13 @@ export const openBlocking = (st: Pick<MissionState, "questions">) => Object.valu
 
 /** The user's feedback on the running app, tied to the version of main they saw. Backlog items link to it. */
 export type Feedback = { id: string; text: string; by: string; at: number; head?: string; files?: string[]; declined?: { by: string; reason: string; at: number } };
-export type Activity = { at: number; agent?: string; kind: "team" | "message" | "publish" | "question" | "stage" | "user" | "error"; text: string };
+export type Activity = { at: number; agent?: string; kind: "team" | "message" | "publish" | "question" | "stage" | "user" | "error"; /** An agent talking to another agent: real, but not what the user came to read. */ peer?: boolean; text: string };
 
 /** The user's approval of a document stage (M2). Requested by the lead, decided on the doc's tab. */
 export type GateName = "requirements" | "design";
 export const GATE_DOCS: Record<GateName, string> = { requirements: "docs/requirements.md", design: "docs/design.md" };
 /** One decision point in a document review: a heading-ish title and, optionally, the detail the lead wants read. */
-export type GateItem = { id: string; title: string; detail?: string };
+export type GateItem = { id: string; title: string; detail?: string; /** The heading in the document this item is about, so the review can link to it. */ section?: string };
 /** The user's verdict on one item: it's fine, or it needs changing (with a note for the team). */
 export type GateReview = { verdict: "ok" | "changes"; note?: string; by: string; at: number };
 /**

@@ -65,6 +65,10 @@ export type OutpostConfigFile = {
 	airlocks?: {
 		github?: { token?: string };
 	};
+	missions?: {
+		/** Stop a mission's team when it has spent this much (US dollars, as the model registry reports it). */
+		budgetUSD?: number;
+	};
 	/**
 	 * Third-party services an admin vets for every workspace (or the listed ones): MCP servers (HTTP,
 	 * SSE, or a local command) and OpenAPI REST APIs. They may reach private hosts and their writes may
@@ -219,6 +223,16 @@ export const config = {
 	ambientEnv: file.models?.ambientEnv ?? true,
 	demoModel: file.models?.demo ?? true,
 	githubToken: () => resolveSecret(file.airlocks?.github?.token).value,
+	/** Per-mission spend cap; 0 or absent means no cap. */
+	missionBudget: (() => {
+		const raw = Number(file.missions?.budgetUSD);
+		if (!file.missions?.budgetUSD) return 0;
+		if (!Number.isFinite(raw) || raw <= 0) {
+			console.warn(`outpost: missions.budgetUSD must be a positive number, got ${JSON.stringify(file.missions.budgetUSD)} — ignoring`);
+			return 0;
+		}
+		return raw;
+	})(),
 	render: { enabled: file.render?.enabled ?? true, chromePath: process.env.OUTPOST_CHROME ?? file.render?.chromePath },
 	preview: {
 		bind: process.env.OUTPOST_PREVIEW_BIND ?? file.preview?.bind ?? "127.0.0.1",

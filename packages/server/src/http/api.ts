@@ -375,9 +375,16 @@ export function createApi(): Router {
 	});
 
 	// ------------------------------------------------------------ missions (agent teams)
+	/** The roles a team can be built from: what the lead picks from, so the user can pick the same. */
+	r.get("/api/w/:ws/mission-roles", async (req) => {
+		await member(req);
+		const { roleCatalog } = await import("../missions/roles.ts");
+		return { roles: roleCatalog() };
+	});
 	r.get("/api/w/:ws/missions", async (req) => {
 		const { ws } = await member(req);
-		return { missions: await ws.missions.list() };
+		// `archived` so the sidebar can offer a way back: archiving is not a one-way door.
+		return { missions: await ws.missions.list(), archived: await ws.missions.listArchived() };
 	});
 	r.post("/api/w/:ws/missions", async (req) => {
 		const { user, ws } = await member(req, "editor");
@@ -408,10 +415,48 @@ export function createApi(): Router {
 		await ws.missions.archive(req.params.p!);
 		return { ok: true };
 	});
+	/** Put an archived mission back in the list. Its agents are re-followed and the build resumes. */
+	r.post("/api/w/:ws/missions/:p/unarchive", async (req) => {
+		const { ws } = await member(req, "editor");
+		return { mission: await ws.missions.unarchive(req.params.p!) };
+	});
+	/** Rename a mission (the goal is fixed: it is what the team was briefed on). */
+	r.patch("/api/w/:ws/missions/:p/name", async (req) => {
+		const { user, ws } = await member(req, "editor");
+		const { name } = await req.body();
+		return { mission: await ws.missions.rename(req.params.p!, String(name ?? ""), user) };
+	});
 	r.post("/api/w/:ws/missions/:p/stop", async (req) => {
 		const { ws } = await member(req, "editor");
 		await ws.missions.stopAll(req.params.p!);
 		return { ok: true };
+	});
+	/** Stop one agent's turn without touching the rest of the team. */
+	r.post("/api/w/:ws/missions/:p/agents/:key/stop", async (req) => {
+		const { ws } = await member(req, "editor");
+		await ws.missions.meta(req.params.p!);
+		await ws.missions.stopAgent(req.params.p!, req.params.key!);
+		return { ok: true };
+	});
+	/** Add an agent the user asked for: a role from the catalog (or a title of their own) and a brief. */
+	r.post("/api/w/:ws/missions/:p/agents", async (req) => {
+		const { user, ws } = await member(req, "editor");
+		const { role, title, name, brief, start } = await req.body();
+		const agent = await ws.missions.addAgent(req.params.p!, {
+			role: role ? String(role) : "specialist",
+			title: title ? String(title).slice(0, 60) : undefined,
+			name: name ? String(name).slice(0, 40) : undefined,
+			brief: String(brief ?? ""),
+			start: start !== false,
+			from: { name: user.displayName, key: `user:${user.id}` },
+		});
+		return { agent };
+	});
+	/** Remove an agent from the team (it stops; its branch and worktree stay). */
+	r.delete("/api/w/:ws/missions/:p/agents/:key", async (req) => {
+		const { user, ws } = await member(req, "editor");
+		await ws.missions.meta(req.params.p!);
+		return await ws.missions.removeAgent(req.params.p!, req.params.key!, user);
 	});
 	// Document gates (M2): requirements and design.
 	r.post("/api/w/:ws/missions/:p/gates/:gate/approve", async (req) => {

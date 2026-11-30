@@ -63,7 +63,11 @@
 
 /* artifact viewer */
 .viewer { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--paper) var(--grain); color: var(--text); border-radius: 14px; overflow: hidden; box-shadow: 0 20px 60px -30px rgba(0, 0, 0, .8); }
-.viewer-tabs { display: flex; gap: 2px; padding: 8px 10px 0; border-bottom: 1px solid var(--line); background: var(--paper-2); overflow-x: auto; flex: none; }
+.viewer-tabs { display: flex; gap: 2px; padding: 8px 10px 0; border-bottom: 1px solid var(--line); background: var(--paper-2); overflow-x: auto; flex: none; scrollbar-width: none; }
+.viewer-tabs::-webkit-scrollbar { display: none; }
+/* Eight tabs don't fit beside the tiles: fade the edge and offer a nudge, instead of hiding the last tab. */
+.viewer-tabs[data-scrollable] { mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent); }
+.vt-more { flex: none; align-self: center; margin-left: 2px; width: 22px; height: 26px; border: 1px solid var(--line); background: var(--paper); border-radius: 7px; color: var(--muted); cursor: pointer; font-size: 15px; line-height: 1; }
 .viewer-tabs a { position: relative; padding: 7px 12px 9px; font-size: 13px; font-weight: 550; color: var(--muted); text-decoration: none; border-radius: 8px 8px 0 0; white-space: nowrap; display: inline-flex; gap: 6px; align-items: center; }
 .viewer-tabs a:hover { color: var(--text); }
 .viewer-tabs a.on { color: var(--text); background: var(--paper); box-shadow: 0 1px 0 var(--paper); }
@@ -196,3 +200,40 @@
 .ad-model { font: 11px var(--mono); color: var(--text); border: 1px solid var(--line); background: var(--card); border-radius: 6px; padding: 1px 4px; max-width: 280px; }
 .ad-model:disabled { opacity: .7; }
 
+
+/* A mission with an agent stopped on an error: say it once, above the work, not only in that agent's tile. */
+.mission-alert { display: flex; gap: 8px; align-items: center; padding: 7px 12px; margin: 0 10px 6px; border: 1px solid #f3c7b5; background: #fff6f1; color: #7f2f12; border-radius: 10px; font-size: 12.5px; }
+.mission-alert .ma-dot { width: 7px; height: 7px; border-radius: 50%; background: #c2410c; flex: none; }
+.mission-alert .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* A long document: the outline is the way in, and an item can point at the section it is about. */
+.doc-split { display: grid; grid-template-columns: minmax(0, 1fr) 210px; gap: 22px; align-items: start; }
+.doc-body { min-width: 0; }
+.doc-toc { position: sticky; top: 0; max-height: calc(100vh - 220px); overflow-y: auto; padding: 4px 0 12px 12px; border-left: 1px solid var(--line); font-size: 12px; }
+.doc-toc ol { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 3px; }
+.doc-toc li { line-height: 1.35; }
+.doc-toc li.lv3 { padding-left: 10px; }
+.doc-toc li.lv4 { padding-left: 20px; color: var(--muted); }
+.doc-toc a { color: var(--ink-2); text-decoration: none; display: block; padding: 1px 0; }
+.doc-toc a:hover { color: var(--signal-ink); text-decoration: underline; }
+.doc-long { color: #7a5200; }
+.gri-jump { margin-left: 6px; border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 12px; padding: 0 3px; border-radius: 4px; }
+.gri-jump:hover { color: var(--signal-ink); background: var(--signal-wash); }
+@media (max-width: 1100px) {
+	.doc-split { grid-template-columns: minmax(0, 1fr); }
+	.doc-toc { position: static; max-height: 180px; border-left: 0; border-top: 1px solid var(--line); padding: 8px 0 0; order: -1; }
+}
+
+/* The activity feed: filter by what happened, and keep agent-to-agent chatter out of the way. */
+.ov-activity-head { display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.ov-filters { display: flex; gap: 4px; flex-wrap: wrap; }
+.ov-filters button { border: 1px solid var(--line); background: var(--card); color: var(--muted); font: 550 11.5px var(--ui, inherit); padding: 3px 8px; border-radius: 99px; cursor: pointer; }
+.ov-filters button.on { background: var(--ink, #2b2b2b); border-color: var(--ink, #2b2b2b); color: var(--paper, #fff); }
+.ov-empty-activity { font-size: 12.5px; margin: 8px 0 0; }
+
+/* Team management: the roles you can add, and the checkbox that decides whether it starts at once. */
+.role-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.role-chips button { border: 1px solid var(--line); background: var(--card); color: var(--ink-2, inherit); font: 550 12.5px var(--ui, inherit); padding: 5px 10px; border-radius: 99px; cursor: pointer; }
+.role-chips button.on { background: var(--signal-wash); border-color: var(--signal); color: var(--signal-ink); }
+.np-check { display: flex; gap: 6px; align-items: center; font-size: 13px; white-space: nowrap; }
+.ph-cost.over { color: #b3261e; font-weight: 700; }

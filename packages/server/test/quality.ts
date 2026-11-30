@@ -101,10 +101,11 @@ check("with nothing flagged, approving goes through", await pm.approveGate(p.id,
 check("a decided review is not a checklist any more", /aren't waiting for approval/.test(await rejects(() => pm.reviewGateItem(p.id, "requirements", u, "p2", "ok"))));
 
 // a new request is a new checklist
-await tool("lead", "request_review", { gate: "design", summary: "rest + rows", items: [{ title: "Rest shape" }, { title: "Rows", detail: "one row per task" }] });
+await tool("lead", "request_review", { gate: "design", summary: "rest + rows", items: [{ title: "Rest shape" }, { title: "Rows", detail: "one row per task", section: "Data model" }] });
 gate = (await pm.state(p.id)).gates!.design!;
 check("items come with the request, in order, with ids", gate.items?.length === 2 && gate.items[0]!.id === "i1" && gate.items[1]!.title === "Rows" && gate.items[1]!.detail === "one row per task", gate.items);
 check("a new request starts with no verdicts", !Object.keys(gate.reviews ?? {}).length, gate.reviews);
+check("an item can name the document section it is about", gate.items?.[1]?.section === "Data model", gate.items);
 await pm.reviewGateItem(p.id, "design", u, "i1", "changes", "three columns");
 await tool("lead", "request_review", { gate: "design", summary: "rest + columns", items: [{ title: "Shape" }] });
 gate = (await pm.state(p.id)).gates!.design!;
@@ -251,6 +252,7 @@ const retroPath = b?.build?.retro;
 const retro = retroPath ? (await repo.read(retroPath))?.text ?? "" : "";
 check("outpost writes the retrospective's facts when the build finishes", /^docs\/retrospectives\/0001-\d{4}-\d\d-\d\d\.md$/.test(retroPath ?? "") && /3 tasks\*\* merged/.test(retro) && /test failures: \*\*2\*\*/.test(retro) && /_Waiting for the lead._/.test(retro), retro.slice(0, 600));
 check("the lead is asked for lessons", /retro_notes/.test(lastTo("lead")));
+check("finishing the build moves the mission to iterate, without waiting for the lead", (await pm.meta(p.id)).stage === "iterate", (await pm.meta(p.id)).stage);
 await tool("lead", "retro_notes", { went_well: ["parallel tasks"], to_improve: ["flaky checks"], actions: ["Run node check.js before task_done"] });
 const retro2 = (await repo.read(retroPath!))?.text ?? "";
 check("retro_notes adds the lessons", /### Actions\n- Run node check\.js before task_done/.test(retro2) && !/Waiting for the lead/.test(retro2));

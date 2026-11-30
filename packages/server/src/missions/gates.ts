@@ -12,7 +12,11 @@
  */
 import type { GateItem, GateReview, MissionState, Review } from "./docs.ts";
 
-const MAX_ITEMS = 20;
+const MAX_ITEMS = 10;
+/** Derived items are a reading aid, not the document: keep each one short enough to scan. */
+const TITLE_MAX = 90;
+const DETAIL_MAX = 280;
+const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s);
 
 /** `- **Luồng chính**: viết câu hỏi…` → title `Luồng chính`, detail `viết câu hỏi…`. */
 function splitItem(line: string): { title: string; detail?: string } {
@@ -40,7 +44,7 @@ export function gateItems(g: Review | undefined): GateItem[] {
 			last.detail = last.detail ? `${last.detail} ${line.trim()}` : line.trim();
 		}
 	}
-	return items.map((it, i) => ({ id: `p${i + 1}`, ...it }));
+	return items.map((it, i) => ({ id: `p${i + 1}`, title: clip(it.title, TITLE_MAX), ...(it.detail ? { detail: clip(it.detail, DETAIL_MAX) } : {}) }));
 }
 
 /** Reviews in item order, so a view can say "3 of 6 settled" without looking at keys. */

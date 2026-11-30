@@ -81,7 +81,7 @@ export function HomePage({ ws, user, canEdit, onNewChat, onNewMission, onApprova
 	const away = data?.away;
 	const totals = away?.totals;
 	const nothingHappened = away && !away.chats.length && !away.modules.length && !away.missions.length && !away.approvals.pending && !away.files;
-	const untouched = useMemo(() => (data ? data.pickup.approvals.length === 0 && data.pickup.questions.length === 0 && !data.pickup.lastChat && canEdit : false), [data, canEdit]);
+	const untouched = useMemo(() => (data ? data.pickup.approvals.length === 0 && data.pickup.questions.length === 0 && (data.pickup.reviews ?? []).length === 0 && !data.pickup.lastChat && canEdit : false), [data, canEdit]);
 
 	if (error) {
 		return (
@@ -137,6 +137,13 @@ export function HomePage({ ws, user, canEdit, onNewChat, onNewMission, onApprova
 											<span className="home-card-meta" title={timeTitle(data.pickup.lastChat.at)}>{timeAgo(data.pickup.lastChat.at)}</span>
 										</a>
 									)}
+									{(data.pickup.reviews ?? []).map((r) => (
+										<a key={`${r.missionId}-${r.what}`} className="home-card warn" href={missionHref(ws.id, r.missionId, r.what)}>
+											<span className="home-card-label">Waiting on you · {r.mission}</span>
+											<span className="home-card-title">The {r.what} is waiting for your approval{r.items ? ` (${r.items} point${r.items === 1 ? "" : "s"})` : ""}</span>
+											<span className="home-card-meta">requested {timeAgo(r.at)}</span>
+										</a>
+									))}
 									{data.pickup.questions.map((q) => (
 										<a key={`${q.missionId}-${q.at}`} className="home-card warn" href={missionHref(ws.id, q.missionId, "overview")}>
 											<span className="home-card-label">Waiting on you · {q.mission}</span>

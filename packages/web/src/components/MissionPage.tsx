@@ -12,7 +12,8 @@ import { AttachButton, AttachmentTray, pasteInto, Transcript, useAttachments, ty
 import { ModelSelect, pickerShows, type ModelPicker } from "./ModelPicker";
 import { BacklogTab } from "./Backlog";
 import { askConfirm, reportError } from "../dialogs";
-import { ReviewChecklist, reviewFootNote } from "./ReviewChecklist";
+import { changesFromFlags, ReviewChecklist, reviewFootNote } from "./ReviewChecklist";
+import { headingFor, jumpToHeading, outline, wordCount, type OutlineEntry } from "./docOutline";
 
 const STAGES: { id: MissionStage; label: string }[] = [
 	{ id: "kickoff", label: "Kickoff" },
@@ -71,6 +72,7 @@ export function MissionPage({ ws, missionId, tab, models, picker, grants }: { ws
 	const [open, setOpen] = useState<string>();
 	const [modelMenu, setModelMenu] = useState(false);
 	const [resources, setResources] = useState(false);
+	const [addAgent, setAddAgent] = useState(false);
 	const teamGrants = Object.values(grants.grants).filter((g) => g.holder.kind === "mission" && g.holder.id === missionId).length;
 	// Layout: "side" = tiles around the viewer; "team" = all tiles on top, viewer below (resizable split).
 	const [layout, setLayout] = useState<"side" | "team">(() => (localStorage.getItem("outpost.mission.layout") === "team" ? "team" : "side"));
@@ -99,6 +101,25 @@ export function MissionPage({ ws, missionId, tab, models, picker, grants }: { ws
 	const current = (TABS.some((t) => t.id === tab) ? tab : "overview") as Tab;
 	const totals = Object.values(summaries).reduce((a, s) => ({ tokens: a.tokens + (s.tokens ?? 0), cost: a.cost + (s.cost ?? 0) }), { tokens: 0, cost: 0 });
 	const working = Object.values(summaries).filter((s) => s.busy).length;
+	const budget = live.budget;
+	// The strip can overflow (eight tabs beside the agent tiles): say so, and keep the current tab in view.
+	const tabsRef = useRef<HTMLElement>(null);
+	const [tabsScroll, setTabsScroll] = useState(false);
+	useLayoutEffect(() => {
+		const el = tabsRef.current;
+		if (!el) return;
+		const measure = () => setTabsScroll(el.scrollWidth > el.clientWidth + 2);
+		measure();
+		const ro = new ResizeObserver(measure);
+		ro.observe(el);
+		return () => ro.disconnect();
+	}, [layout]);
+	useLayoutEffect(() => {
+		const el = tabsRef.current;
+		el?.querySelector("a.on")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+	}, [current, layout]);
+	// An agent that stopped on an error is invisible otherwise: its tile says IDLE and the mission looks well.
+	const errored = Object.entries(summaries).filter(([, s]) => !!s.error) as [string, { error?: string }][];
 
 	if (!mission) return <div className="main mission-loading">Loading mission…</div>;
 	const stageIdx = STAGES.findIndex((s) => s.id === mission.stage);
@@ -123,7 +144,7 @@ export function MissionPage({ ws, missionId, tab, models, picker, grants }: { ws
 
 	const viewer = (
 		<section className="viewer" aria-label="Artifacts">
-			<nav className="viewer-tabs">
+			<nav className="viewer-tabs" ref={tabsRef} data-scrollable={tabsScroll ? "1" : undefined}>
 				{TABS.map((t) => (
 					<a key={t.id} href={missionHref(ws.id, missionId, t.id === "overview" ? undefined : t.id)} className={current === t.id ? "on" : ""}>
 						{t.label}
@@ -141,6 +162,11 @@ export function MissionPage({ ws, missionId, tab, models, picker, grants }: { ws
 					</a>
 				))}
 				<span className="grow" />
+				{tabsScroll && (
+					<button className="vt-more" onClick={() => (tabsRef.current ? (tabsRef.current.scrollLeft += 120) : undefined)} title="More tabs" aria-label="More tabs">
+						›
+					</button>
+				)}
 				{layout === "side" && <button className="vt-wide" onClick={toggleWide} title={wide ? "Show the agent tiles" : "Expand: shrink the agent tiles to avatars"} aria-pressed={wide}>
 					{wide ? "⤡" : "⤢"}
 				</button>}
@@ -164,12 +190,12 @@ export function MissionPage({ ws, missionId, tab, models, picker, grants }: { ws
 						path="docs/requirements.md"
 						tick={live.repoTick}
 						empty="The product owner hasn't published requirements yet."
-						before={
+						before={(text) => (
 							<>
-								<GateBar ws={ws.id} missionId={missionId} gate="requirements" g={state.gates?.requirements} hasGates={!!state.gates} canEdit={canEdit} blockers={openQuestions.filter(isBlocking).length} />
+								<GateBar ws={ws.id} missionId={missionId} gate="requirements" g={state.gates?.requirements} hasGates={!!state.gates} canEdit={canEdit} blockers={openQuestions.filter(isBlocking).length} docText={text} />
 								<AttachmentStrip wsId={ws.id} attachments={Object.values(state.attachments ?? {}).sort((a, b) => a.at - b.at)} />
 							</>
-						}
+						)}
 					/>
 				)}
 				{current === "design" && (
@@ -179,7 +205,7 @@ export function MissionPage({ ws, missionId, tab, models, picker, grants }: { ws
 						path="docs/design.md"
 						tick={live.repoTick}
 						empty="The architect publishes the design once requirements are approved."
-						before={<GateBar ws={ws.id} missionId={missionId} gate="design" g={state.gates?.design} hasGates={!!state.gates} canEdit={canEdit} blockers={openQuestions.filter(isBlocking).length} />}
+						before={(text) => <GateBar ws={ws.id} missionId={missionId} gate="design" g={state.gates?.design} hasGates={!!state.gates} canEdit={canEdit} blockers={openQuestions.filter(isBlocking).length} docText={text} />}
 					/>
 				)}
 				{current === "decisions" && <DecisionsTab ws={ws.id} missionId={missionId} tick={live.repoTick} />}
@@ -228,7 +254,12 @@ export function MissionPage({ ws, missionId, tab, models, picker, grants }: { ws
 						<b>{working}</b>/{agents.length} working
 					</span>
 					<span>{fmtTokens(totals.tokens)} tok</span>
-					{totals.cost > 0 && <span>${totals.cost.toFixed(totals.cost < 1 ? 3 : 2)}</span>}
+					{totals.cost > 0 && (
+						<span className={budget?.over ? "ph-cost over" : undefined} title={budget?.cap ? `Budget: $${budget.spent.toFixed(2)} of $${budget.cap.toFixed(2)}` : "Spent so far across the team"}>
+							${totals.cost.toFixed(totals.cost < 1 ? 3 : 2)}
+							{budget?.cap ? ` / $${budget.cap.toFixed(0)}` : ""}
+						</span>
+					)}
 				</div>
 				<div className="ph-layout" role="group" aria-label="Layout">
 					<button className={layout === "side" ? "on" : ""} onClick={() => chooseLayout("side")} title="Agents beside the artifact viewer" aria-pressed={layout === "side"}>
@@ -250,10 +281,16 @@ export function MissionPage({ ws, missionId, tab, models, picker, grants }: { ws
 					</button>
 				</div>
 				{canEdit && (
+					<button className="btn small ph-btn" onClick={() => setAddAgent(true)} title="Add an agent to this team: a role and a brief, and it starts working">
+						＋ Agent
+					</button>
+				)}
+				{canEdit && (
 					<button className="btn small ph-btn" onClick={() => setResources(true)} title="External services the team (or some roles) may use: Airlocks and workspace connections">
 						🔑 Resources{teamGrants ? ` · ${teamGrants}` : ""}
 					</button>
 				)}
+				{addAgent && <AddAgentDialog ws={ws} missionId={missionId} onClose={() => setAddAgent(false)} />}
 				{canEdit && (
 					<div className="ph-actions">
 						<button className="btn small ph-btn" disabled={!working} onClick={() => void askConfirm({ title: "Stop every agent's current work?", confirmLabel: "Stop them", danger: true }).then((ok) => {
@@ -275,6 +312,19 @@ export function MissionPage({ ws, missionId, tab, models, picker, grants }: { ws
 				)}
 			</header>
 
+			{errored.length > 0 && (
+				<div className="mission-alert" role="status">
+					<span className="ma-dot" />
+					<b>
+						{errored.length} agent{errored.length === 1 ? "" : "s"} stopped on an error
+					</b>
+					<span className="muted">— {errored.map(([k, e]) => `${state.agents[k]?.name ?? k}: ${e.error}`).join(" · ").slice(0, 220)}</span>
+					<span className="grow" />
+					<button className="btn small" onClick={() => errored[0] && setOpen(errored[0][0])}>
+						Open {state.agents[errored[0]![0]]?.name.split(" ")[0] ?? "agent"}
+					</button>
+				</div>
+			)}
 			<div
 				ref={bodyRef}
 				className={`mission-body ${layout} ${wide ? "wide" : ""}`}
@@ -443,7 +493,10 @@ function AgentTile({ agent, summary, asking, task, index, onOpen }: { agent: Age
 				{s.tail || <span className="at-muted">{s.busy ? "…" : "Waiting for work"}</span>}
 			</div>
 			<div className="at-foot mono">
-				<span>{fmtTokens(s.tokens)} tok</span>
+				<span>
+					{fmtTokens(s.tokens)} tok
+					{(s.cost ?? 0) > 0 ? ` · $${s.cost.toFixed(2)}` : ""}
+				</span>
 				{s.queued > 0 && <span>{s.queued} queued</span>}
 				<span className="at-key">@{agent.key}</span>
 			</div>
@@ -490,7 +543,8 @@ function AgentDrawer({ ws, missionId, agent, summary, questions, canEdit, models
 					<div className="grow">
 						<div className="ad-name">{agent.name}</div>
 						<div className="mono muted ad-sub">
-							{roleTitle(agent.role)} · @{agent.key} · {fmtTokens(summary?.tokens ?? 0)} tok ·
+							{roleTitle(agent.role)} · @{agent.key} · {fmtTokens(summary?.tokens ?? 0)} tok
+							{(summary?.cost ?? 0) > 0 ? ` · $${summary!.cost.toFixed(2)}` : ""} ·
 							<ModelSelect
 								className="ad-model"
 								models={models}
@@ -502,8 +556,21 @@ function AgentDrawer({ ws, missionId, agent, summary, questions, canEdit, models
 						</div>
 					</div>
 					{summary?.busy && canEdit && (
-						<button className="btn small" onClick={() => api.post(`/api/w/${ws.id}/missions/${missionId}/stop`, {})} title="Stops every agent's current work">
-							■ Stop
+						<button className="btn small" onClick={() => api.post(`/api/w/${ws.id}/missions/${missionId}/agents/${agent.key}/stop`, {}).catch((e) => reportError(e.message))} title={`Stop ${agent.name} only: the rest of the team keeps working`}>
+							■ Stop {agent.name.split(" ")[0]}
+						</button>
+					)}
+					{canEdit && agent.role !== "lead" && (
+						<button
+							className="btn ghost small"
+							title="Take this agent off the team: it stops, its work goes back to the board, and its branch stays on disk"
+							onClick={async () => {
+								if (!(await askConfirm({ title: `Remove ${agent.name} from the team?`, body: "It stops. Anything it was working on goes back to the board for someone else. Its branch and files are kept.", confirmLabel: "Remove", danger: true }))) return;
+								await api.del(`/api/w/${ws.id}/missions/${missionId}/agents/${agent.key}`).catch((e) => reportError(e.message));
+								onClose();
+							}}
+						>
+							Remove
 						</button>
 					)}
 					<button className="btn ghost small" onClick={onClose} aria-label="Close">
@@ -619,7 +686,18 @@ function MissionModelMenu({ ws, mission, agents, models, picker, onClose }: { ws
 
 function Overview({ ws, mission, live, questions, canEdit, onOpenAgent }: { ws: Workspace; mission: MissionMeta; live: ReturnType<typeof useMission>; questions: Question[]; canEdit: boolean; onOpenAgent: (k: string) => void }) {
 	const { state } = live;
-	const activity = [...state.activity].reverse();
+	// What the feed shows. Agent-to-agent messages are the bulk of a long mission's activity and the least of
+	// the user's business, so they are off by default and one click away.
+	const [peer, setPeer] = useState(false);
+	const [filter, setFilter] = useState<"all" | "work" | "you" | "problems">("all");
+	const isWork = (k: string) => k === "publish" || k === "stage" || k === "team";
+	// Missions from before `peer` existed logged agent-to-agent messages the same way they log everything else;
+	// they read the same ("A → B: …"), so the filter recognises them too rather than showing three weeks of noise.
+	const isPeer = (a: { peer?: boolean; kind: string; text: string }) => !!a.peer || (a.kind === "message" && a.text.includes("→"));
+	const activity = [...state.activity]
+		.reverse()
+		.filter((a) => (peer || !isPeer(a)) && (filter === "all" || (filter === "work" ? isWork(a.kind) : filter === "you" ? a.kind === "question" || a.kind === "user" : a.kind === "error")));
+	const hidden = state.activity.filter((a) => isPeer(a) && !peer).length;
 	return (
 		<div className="ov">
 			<blockquote className="ov-goal">
@@ -653,7 +731,20 @@ function Overview({ ws, mission, live, questions, canEdit, onOpenAgent }: { ws: 
 			)}
 			{live.backlog.build?.retro && <RetroCard ws={ws.id} missionId={mission.id} path={live.backlog.build.retro} tick={live.repoTick} />}
 			<div className="ov-activity">
-				<div className="label">Activity</div>
+				<div className="ov-activity-head">
+					<span className="label">Activity</span>
+					<div className="ov-filters" role="group" aria-label="Filter activity">
+						{(["all", "work", "you", "problems"] as const).map((f) => (
+							<button key={f} className={filter === f ? "on" : ""} onClick={() => setFilter(f)} aria-pressed={filter === f}>
+								{f === "all" ? "Everything" : f === "work" ? "Work" : f === "you" ? "Needs you" : "Problems"}
+							</button>
+						))}
+						<button className={peer ? "on" : ""} onClick={() => setPeer(!peer)} aria-pressed={peer} title="Messages the agents send each other">
+							Agent talk{hidden ? ` (${hidden})` : ""}
+						</button>
+					</div>
+				</div>
+				{!activity.length && <p className="muted ov-empty-activity">Nothing here{filter !== "all" || !peer ? " with this filter" : " yet"}.</p>}
 				<ol>
 					{activity.map((a, i) => {
 						const ag = a.agent ? state.agents[a.agent] : undefined;
@@ -672,7 +763,7 @@ function Overview({ ws, mission, live, questions, canEdit, onOpenAgent }: { ws: 
 }
 
 /** Approve or send back the requirements or the design (M2). */
-function GateBar({ ws, missionId, gate, g, hasGates, canEdit, blockers }: { ws: string; missionId: string; gate: GateName; g?: DocGate; hasGates: boolean; canEdit: boolean; blockers: number }) {
+function GateBar({ ws, missionId, gate, g, hasGates, canEdit, blockers, docText }: { ws: string; missionId: string; gate: GateName; g?: DocGate; hasGates: boolean; canEdit: boolean; blockers: number; docText?: string }) {
 	const [busy, setBusy] = useState(false);
 	const [err, setErr] = useState("");
 	// Only a request with no items needs typing: with items, "Request changes" sends them as they are.
@@ -739,7 +830,7 @@ function GateBar({ ws, missionId, gate, g, hasGates, canEdit, blockers }: { ws: 
 			</div>
 			{blockers > 0 && <div className="gate-block">Not ready: {blockers} blocking question{blockers === 1 ? " is" : "s are"} open on the Overview tab.</div>}
 			{items.length > 0 ? (
-				<ReviewChecklist items={items} reviews={review} disabled={!canEdit || busy} onVerdict={verdict} what="The document is on the tab around this card." />
+				<ReviewChecklist items={items} reviews={review} disabled={!canEdit || busy} onVerdict={verdict} what="The document is on the tab around this card." headings={outline(docText ?? "")} />
 			) : (
 				g.summary && (
 					<div className="gate-summary">
@@ -757,10 +848,19 @@ function GateBar({ ws, missionId, gate, g, hasGates, canEdit, blockers }: { ws: 
 			)}
 			{canEdit && (
 				<div className="gate-foot">
-					<span className="muted">{items.length ? reviewFootNote(items, review, open.length) : ""}</span>
+					<span className="muted">{items.length ? reviewFootNote(items, review) : ""}</span>
 					<div className="gate-actions">
-						<button className="btn small" disabled={busy || (items.length > 0 && open.length === 0)} onClick={() => (items.length ? act("changes") : setWriting(true))} title={open.length ? "Sends every item you haven't marked as fine" : items.length ? "Every item is marked as fine — approve, or un-tick one" : undefined}>
-							{items.length ? `Request ${open.length || ""} change${open.length === 1 ? "" : "s"}` : "Request changes"}
+						<button
+							className="btn small"
+							disabled={busy}
+							onClick={() => {
+								const notes = items.length ? changesFromFlags(items, review) : "";
+								if (notes) act("changes", notes);
+								else setWriting(true);
+							}}
+							title={flagged.length ? "Sends the items you flagged, with your notes" : "Say what should change — or flag items above and send those"}
+						>
+							{flagged.length ? `Send ${flagged.length} change${flagged.length === 1 ? "" : "s"}` : "Request changes"}
 						</button>
 						<button className="btn primary small" disabled={busy || blockers > 0 || flagged.length > 0} title={flagged.length ? "You flagged items above: send those to the team, or mark them as fine" : blockers ? "Blocking questions are open (Overview)" : undefined} onClick={() => act("approve")}>
 							Approve {gate}
@@ -768,7 +868,7 @@ function GateBar({ ws, missionId, gate, g, hasGates, canEdit, blockers }: { ws: 
 					</div>
 				</div>
 			)}
-			{writing && items.length === 0 && (
+			{writing && (
 				<form
 					className="gate-changes"
 					onSubmit={(e) => {
@@ -789,6 +889,71 @@ function GateBar({ ws, missionId, gate, g, hasGates, canEdit, blockers }: { ws: 
 			)}
 			{err && <div className="err">{err}</div>}
 		</div>
+	);
+}
+
+/** Add an agent to a running mission: the same roles the lead can pick, with the brief written by hand. */
+function AddAgentDialog({ ws, missionId, onClose }: { ws: Workspace; missionId: string; onClose: () => void }) {
+	const [roles, setRoles] = useState<{ id: string; title: string; summary: string }[]>([]);
+	const [role, setRole] = useState("worker");
+	const [name, setName] = useState("");
+	const [brief, setBrief] = useState("");
+	const [start, setStart] = useState(true);
+	const [busy, setBusy] = useState(false);
+	const [err, setErr] = useState("");
+	useEffect(() => {
+		api.get(`/api/w/${ws.id}/mission-roles`).then((r) => setRoles(r.roles)).catch(() => setRoles([]));
+	}, [ws.id]);
+	const chosen = roles.find((r) => r.id === role);
+	const add = async () => {
+		setBusy(true);
+		setErr("");
+		try {
+			await api.post(`/api/w/${ws.id}/missions/${missionId}/agents`, { role, title: chosen?.title, name: name || undefined, brief, start });
+			onClose();
+		} catch (e: any) {
+			setErr(e.message);
+			setBusy(false);
+		}
+	};
+	return (
+		<Dialog onClose={onClose} className="np-dialog">
+			<h2>Add an agent</h2>
+			<p className="muted" style={{ margin: "0 0 12px", fontSize: 13 }}>
+				It joins with its own conversation, its own git worktree and the role's instructions. The brief is everything it knows: what to do, where, and who to report to — agents can't see the mission's other conversations.
+			</p>
+			<label className="label">Role</label>
+			<div className="role-chips">
+				{roles.map((r) => (
+					<button key={r.id} type="button" className={role === r.id ? "on" : ""} onClick={() => setRole(r.id)} title={r.summary}>
+						{r.title}
+					</button>
+				))}
+			</div>
+			{chosen && <p className="muted" style={{ fontSize: 12.5, margin: "6px 0 0" }}>{chosen.summary}</p>}
+			<div className="row" style={{ gap: 10, marginTop: 10 }}>
+				<div className="grow">
+					<label className="label">Name (optional)</label>
+					<input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder={chosen?.title ?? "from the role"} maxLength={40} />
+				</div>
+				<label className="np-check" title="Brief it now; uncheck to add it quietly and message it later">
+					<input type="checkbox" checked={start} onChange={(e) => setStart(e.target.checked)} /> Start it now
+				</label>
+			</div>
+			<label className="label" style={{ marginTop: 10 }}>
+				Brief
+			</label>
+			<textarea className="input" rows={5} value={brief} onChange={(e) => setBrief(e.target.value)} placeholder={"What this agent should do, in this mission's terms. e.g. \"Review every task the developers hand in against docs/design.md; run the test command; send back concrete notes.\""} />
+			{err && <div className="err">{err}</div>}
+			<div className="row" style={{ justifyContent: "flex-end", marginTop: 12 }}>
+				<button className="btn ghost" onClick={onClose}>
+					Cancel
+				</button>
+				<button className="btn primary" disabled={busy || brief.trim().length < 10} onClick={add}>
+					{busy ? "Adding…" : "Add agent"}
+				</button>
+			</div>
+		</Dialog>
 	);
 }
 
@@ -965,21 +1130,50 @@ function useRepoFiles(ws: string, missionId: string, tick: number) {
 	return files;
 }
 
-function DocTab({ ws, missionId, path, tick, empty, before }: { ws: string; missionId: string; path: string; tick: number; empty: string; before?: React.ReactNode }) {
+function DocTab({ ws, missionId, path, tick, empty, before }: { ws: string; missionId: string; path: string; tick: number; empty: string; before?: (text: string) => React.ReactNode }) {
 	const file = useRepoFile(ws, missionId, path, tick);
+	const entries = useMemo(() => (file?.text ? outline(file.text) : []), [file?.text]);
+	const words = useMemo(() => (file?.text ? wordCount(file.text) : 0), [file?.text]);
 	if (file === undefined) return <div className="muted pad">Loading…</div>;
 	if (file === null || !file.text)
 		return (
 			<>
-				{before && <div className="doc doc-before">{before}</div>}
+				{before && <div className="doc doc-before">{before("")}</div>}
 				<Placeholder icon="✎" title={path} text={empty} />
 			</>
 		);
 	return (
 		<article className="doc">
-			{before}
-			<div className="doc-path mono">{path} · on main</div>
-			<Markdown text={file.text} />
+			{before?.(file.text)}
+			<div className="doc-path mono">
+				{path} · on main · {words.toLocaleString()} words
+				{words > 2500 && <span className="doc-long"> · long: the outline on the right is the way in</span>}
+			</div>
+			<div className="doc-split">
+				<div className="doc-body">
+					<Markdown text={file.text} />
+				</div>
+				{entries.length > 2 && (
+					<nav className="doc-toc" aria-label={`Contents of ${path}`}>
+						<div className="label">Contents</div>
+						<ol>
+							{entries.map((e) => (
+								<li key={e.index} className={`lv${e.level}`}>
+									<a
+										href={`#${path}#${e.index}`}
+										onClick={(ev) => {
+											ev.preventDefault();
+											jumpToHeading(e.index);
+										}}
+									>
+										{e.text}
+									</a>
+								</li>
+							))}
+						</ol>
+					</nav>
+				)}
+			</div>
 		</article>
 	);
 }

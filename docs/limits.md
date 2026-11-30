@@ -8,3 +8,4 @@
 - Missions are their own repository and preview: what a team builds is not packaged as a module, and a mission's `docs/` live in git rather than in the Files store, so they can't be embedded in a chat or exported with Transfer.
 - The assistant can answer a team's questions and message it, but never approve a document gate — that stays a human decision on the mission page.
 - A document review settles its items one by one, but the decision is still one gate on one file: git has no half-approval, so approving the requirements approves `docs/requirements.md` as it stands on `main`.
+- A mission's goal is fixed once the team is briefed on it: rename the mission freely, but a different goal is a different mission (archive the old one, start a new one).

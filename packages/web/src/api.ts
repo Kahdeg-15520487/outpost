@@ -229,13 +229,13 @@ export const api = {
 // ------------------------------------------------------------------ missions (agent teams)
 
 export type MissionStage = "kickoff" | "discovery" | "design" | "planning" | "build" | "iterate" | "done";
-export type MissionMeta = { id: string; name: string; goal: string; stage: MissionStage; createdAt: number; createdBy: string; model: ModelRef; archived?: boolean; /** Preview hostname label, fixed at creation. */ slug?: string };
+export type MissionMeta = { id: string; name: string; goal: string; stage: MissionStage; createdAt: number; createdBy: string; model: ModelRef; archived?: boolean; /** Preview hostname label, fixed at creation. */ slug?: string; /** What this mission needs from the user, in words short enough for a list row. */ waiting?: string[] };
 export type AgentRecord = { key: string; name: string; role: string; conversationId: string; brief: string; model?: ModelRef; createdAt: number; removed?: boolean };
 export type Question = { id: string; agent: string; text: string; at: number; blocking?: boolean; assumption?: string; answeredAt?: number; resolution?: "answered" | "dismissed"; resolvedBy?: string; note?: string };
 /** Questions from before the flag existed are blocking. */
 export const isBlocking = (q: Question) => q.blocking !== false;
 export type Feedback = { id: string; text: string; by: string; at: number; head?: string; files?: string[]; declined?: { by: string; reason: string; at: number } };
-export type Activity = { at: number; agent?: string; kind: "team" | "message" | "publish" | "question" | "stage" | "user" | "error"; text: string };
+export type Activity = { at: number; agent?: string; kind: "team" | "message" | "publish" | "question" | "stage" | "user" | "error"; /** Agent-to-agent message: hidden from the feed unless asked for. */ peer?: boolean; text: string };
 export type AttachmentRecord = { name: string; fileId: string; original: string; kind: string; mime: string; size: number; at: number; by: string };
 export type MissionState = { agents: Record<string, AgentRecord>; order: string[]; questions: Record<string, Question>; activity: Activity[]; attachments?: Record<string, AttachmentRecord>; feedback?: Record<string, Feedback>; feedbackSeq?: number; gates?: Partial<Record<GateName, DocGate>> };
 export type AgentSummary = { busy: boolean; status: "idle" | "thinking" | "writing" | "tool" | "error"; activity?: string; tail: string; tokens: number; cost: number; queued: number; error?: string; updatedAt: number };
@@ -253,7 +253,7 @@ export type BuildState = { paused?: boolean; startedAt?: number; finishedAt?: nu
 export type TaskCheck = { status: "running" | "passed" | "failed" | "skipped"; stage: "submit" | "merge"; commit: string; at: number; command?: string; output?: string; reason?: string; ms?: number };
 export type GateName = "requirements" | "design";
 /** One decision point of a document review. */
-export type GateItem = { id: string; title: string; detail?: string };
+export type GateItem = { id: string; title: string; detail?: string; section?: string };
 export type GateReview = { verdict: "ok" | "changes"; note?: string; by: string; at: number };
 export type DocGate = { status: "pending" | "approved" | "changes"; summary?: string; items?: GateItem[]; reviews?: Record<string, GateReview>; requestedBy?: string; requestedAt?: number; commit?: string; decidedBy?: string; decidedAt?: number; comment?: string };
 export type PreviewStatus = "off" | "no-config" | "installing" | "starting" | "running" | "crashed" | "failed";
@@ -301,6 +301,8 @@ export type HomePayload = {
 		lastChat?: { id: string; title: string; at: number };
 		approvals: { id: string; summary: string; airlock: string; at: number; requestedBy: string }[];
 		questions: { missionId: string; mission: string; agent: string; text: string; at: number }[];
+		/** Mission documents and plans waiting on a decision. */
+		reviews?: { missionId: string; mission: string; what: "requirements" | "design" | "backlog"; items: number; at: number }[];
 	};
 	missions: HomeMission[];
 };

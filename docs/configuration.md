@@ -43,6 +43,12 @@ Unknown provider IDs and `$VAR`s that aren't set produce warnings at startup.
 
 New chats use `models.default`, unless the workspace sets its own, falling back to the first available model. You can change the model per chat. With no keys at all, an offline **Demo** model follows a few scripts ("make a todo list", "make slides", …).
 
+## Missions
+
+| Setting | Effect |
+|---|---|
+| `missions.budgetUSD` | A cap on what one mission's team may spend. Past it, outpost stops briefing and waking agents, says so once in the mission's activity feed, and leaves the mission alone until you raise the cap. Unset means no cap. |
+
 ## Live previews
 
 The App tab runs a mission's app from `main` and shows it. Where the browser reaches it is what `preview` decides:

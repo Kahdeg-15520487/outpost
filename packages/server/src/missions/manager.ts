@@ -1,4 +1,5 @@
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
+import { config } from "../config.ts";
 import { Type } from "@earendil-works/pi-ai";
 import { defineExtension, defineTool, section, type Extension, type ToolExecutionApi } from "@earendil-works/pi-durable";
 import { GrantsDoc } from "../kernel/docs.ts";
@@ -16,7 +17,7 @@ import { changesFromItems, flaggedItems, gateItems, withGateItems } from "./gate
 import { missionSlug } from "./slug.ts";
 import { MissionRepo } from "./repo.ts";
 import { join } from "node:path";
-import { BacklogDoc, PARENT_TYPE, STATUSES, STATUS_LABEL, addItems, backlogOutline, backlogReviewItems, emptyBacklog, isPending, pendingReviewItems, renderBacklog, withReviewItems, type Backlog, type BacklogItem, type ItemInput } from "./backlog.ts";
+import { BacklogDoc, PARENT_TYPE, STATUSES, STATUS_LABEL, addItems, backlogOutline, backlogReviewItems, emptyBacklog, isPending, pendingReviewItems, pushHistory, renderBacklog, withReviewItems, type Backlog, type BacklogItem, type ItemInput } from "./backlog.ts";
 import { agentInstructions, roleCatalog, roleDef } from "./roles.ts";
 import { AgentWatcher, type AgentSummary } from "./watch.ts";
 import { BuildScheduler } from "./build.ts";
@@ -64,6 +65,20 @@ export class MissionManager {
 	readonly #byConversation = new Map<string, { missionId: string; key: string }>();
 	readonly #watchers = new Map<string, AgentWatcher>();
 	readonly summaries = new Map<string, Record<string, AgentSummary>>();
+	/** Missions that have already been stopped for the budget, so it happens once and not on every usage tick. */
+	readonly #overBudget = new Set<string>();
+
+	/** What the team has spent so far, from the same numbers the header and mission_read show. */
+	spend(missionId: string): { tokens: number; cost: number } {
+		return Object.values(this.summaries.get(missionId) ?? {}).reduce((a, s) => ({ tokens: a.tokens + (s.tokens ?? 0), cost: a.cost + (s.cost ?? 0) }), { tokens: 0, cost: 0 });
+	}
+
+	/** The cap for a mission (0 = none) and what is left of it. */
+	budget(missionId: string) {
+		const cap = config.missionBudget;
+		const spent = this.spend(missionId).cost;
+		return { cap, spent, over: cap > 0 && spent >= cap };
+	}
 	readonly #docWatches = new Map<string, Promise<unknown>>();
 	/** mission id → preview hostname label (`slugOf`), filled at open and on create. */
 	readonly #slugs = new Map<string, string>();
@@ -125,25 +140,33 @@ export class MissionManager {
 		for (const p of Object.values(missions)) {
 			if (p.archived) continue;
 			if (p.slug) this.#slugs.set(p.id, p.slug);
-			const state = await this.state(p.id);
-			for (const a of Object.values(state.agents)) {
-				if (a.removed) continue;
-				this.#follow(p.id, a);
-				// Agents keep the instructions they were created with; bring them up to date with this version
-				// of outpost (new tools, repo layout), so a running mission picks up improvements on restart.
-				const c = await this.ws.harness.conversation(Number(a.conversationId) as any, ctx).catch(() => undefined);
-				const instructions = agentInstructions({ role: a.role, title: titleFor(a.role), key: a.key, name: a.name, mission: p, brief: a.brief, attachmentsDir: this.repo(p.id).attachmentsDir });
-				await c?.configure({ instructions }, ctx).catch((e) => console.warn(`[mission ${p.id}] refresh ${a.key}:`, e?.message ?? e));
-			}
-			// Repository setup from newer outpost versions (LF line endings, repo-local identity).
-			await this.repo(p.id)
-				.ensureSetup()
-				.catch((e) => console.warn(`[mission ${p.id}] repo setup:`, e?.message ?? e));
-			// Resume the build: re-send briefs that never went out, assign what's ready.
-			this.build.kick(p.id, 3000);
-			// A dev server a killed outpost left behind, then the preview itself if it was running.
-			void this.previews.reap(p.id).then(() => this.previews.resume(p.id));
+			await this.resume(p);
 		}
+	}
+
+	/**
+	 * Pick a mission back up: follow its agents, bring their instructions up to this version of outpost, make sure
+	 * the repository has the current setup, and let the build and the preview resume. Used at open and on unarchive.
+	 */
+	async resume(p: MissionMeta) {
+		const state = await this.state(p.id);
+		for (const a of Object.values(state.agents)) {
+			if (a.removed) continue;
+			this.#follow(p.id, a);
+			// Agents keep the instructions they were created with; bring them up to date with this version
+			// of outpost (new tools, repo layout), so a running mission picks up improvements on restart.
+			const c = await this.ws.harness.conversation(Number(a.conversationId) as any, ctx).catch(() => undefined);
+			const instructions = agentInstructions({ role: a.role, title: titleFor(a.role), key: a.key, name: a.name, mission: p, brief: a.brief, attachmentsDir: this.repo(p.id).attachmentsDir });
+			await c?.configure({ instructions }, ctx).catch((e) => console.warn(`[mission ${p.id}] refresh ${a.key}:`, e?.message ?? e));
+		}
+		// Repository setup from newer outpost versions (LF line endings, repo-local identity).
+		await this.repo(p.id)
+			.ensureSetup()
+			.catch((e) => console.warn(`[mission ${p.id}] repo setup:`, e?.message ?? e));
+		// Resume the build: re-send briefs that never went out, assign what's ready.
+		this.build.kick(p.id, 3000);
+		// A dev server a killed outpost left behind, then the preview itself if it was running.
+		void this.previews.reap(p.id).then(() => this.previews.resume(p.id));
 	}
 
 	/**
@@ -154,11 +177,28 @@ export class MissionManager {
 		return this.#slugs.get(missionId);
 	}
 
-	async list(): Promise<MissionMeta[]> {
+	async list(): Promise<(MissionMeta & { waiting: string[] })[]> {
 		const missions = (await this.ws.harness.snapshot(MissionsDoc, ctx))?.missions ?? {};
-		return Object.values(missions)
+		const live = Object.values(missions)
 			.filter((p) => !p.archived)
 			.sort((a, b) => b.createdAt - a.createdAt);
+		return Promise.all(live.map(async (p) => ({ ...p, waiting: await this.waitingOn(p.id) })));
+	}
+
+	/**
+	 * What this mission is waiting on the user for, in words short enough for a list row: a pending document
+	 * gate, a backlog approval, or open questions. The other kind of waiting — a running agent — isn't listed,
+	 * because there is nothing for the user to do about it.
+	 */
+	async waitingOn(missionId: string): Promise<string[]> {
+		const state = await this.state(missionId);
+		const out: string[] = [];
+		for (const gate of ["requirements", "design"] as const) if (state.gates?.[gate]?.status === "pending") out.push(gate);
+		const backlog = await this.backlog(missionId).catch(() => undefined);
+		if (backlog?.approval.status === "pending") out.push("backlog");
+		const open = Object.values(state.questions ?? {}).filter((q) => !q.answeredAt).length;
+		if (open) out.push(`${open} question${open === 1 ? "" : "s"}`);
+		return out;
 	}
 
 	async meta(missionId: string): Promise<MissionMeta> {
@@ -173,7 +213,7 @@ export class MissionManager {
 
 	async snapshot(missionId: string) {
 		const [meta, state, backlog] = await Promise.all([this.meta(missionId), this.state(missionId), this.backlog(missionId)]);
-		return { mission: meta, state: withGateItems(state), backlog: withReviewItems(backlog), summaries: this.summaries.get(missionId) ?? {}, head: await this.repo(missionId).head().catch(() => ""), preview: this.previews.info(missionId) };
+		return { mission: meta, state: withGateItems(state), backlog: withReviewItems(backlog), summaries: this.summaries.get(missionId) ?? {}, head: await this.repo(missionId).head().catch(() => ""), preview: this.previews.info(missionId), budget: this.budget(missionId) };
 	}
 
 	async backlog(missionId: string): Promise<Backlog> {
@@ -256,6 +296,7 @@ export class MissionManager {
 			return b.revision + 1;
 		});
 		await this.log(missionId, { at: Date.now(), kind: "user", text: `${user.displayName} approved the backlog${comment ? `: ${clip(comment, 140)}` : ""}` });
+		this.#publishList();
 		await this.tellLead(missionId, `The user (${user.displayName}) **approved the backlog** (revision ${rev}).${comment ? `\n\nTheir note: ${comment}` : ""}\n\nThe build starts now: outpost assigns ready tasks to the developers (role \`worker\`), routes finished work to the reviewer and merges what passes. Make sure the team has the developers (and a reviewer) the backlog needs (team_add with start: false; they get tasks automatically). You handle blocked tasks and questions.`);
 	}
 
@@ -446,6 +487,7 @@ export class MissionManager {
 			Object.assign(g, { status: "approved", decidedBy: user.displayName, decidedAt: Date.now() }, comment ? { comment } : {});
 			pushActivity(st, { at: Date.now(), kind: "user", text: `${user.displayName} approved the ${gate}${comment ? `: ${clip(comment, 120)}` : ""}` });
 		}, ctx);
+		this.#publishList();
 		await this.setStage(missionId, gate === "requirements" ? "design" : "planning", `${gate} approved`);
 		await this.tellLead(
 			missionId,
@@ -464,6 +506,7 @@ export class MissionManager {
 			Object.assign(g, { status: "changes", decidedBy: user.displayName, decidedAt: Date.now(), comment });
 			pushActivity(st, { at: Date.now(), kind: "user", text: `${user.displayName} asked for changes to the ${gate}: ${clip(comment, 140)}` });
 		}, ctx);
+		this.#publishList();
 		await this.tellLead(missionId, `The user (${user.displayName}) **requested changes to the ${gate}** (${GATE_DOCS[gate]}):\n\n${comment}\n\nHave it revised and published, then request_review again.`);
 	}
 
@@ -634,7 +677,7 @@ export class MissionManager {
 		return meta;
 	}
 
-	async addAgent(missionId: string, o: { role: string; name?: string; brief: string; start?: boolean; model?: ModelRef; title?: string; files?: Attached[] }): Promise<AgentRecord> {
+	async addAgent(missionId: string, o: { role: string; name?: string; brief: string; start?: boolean; model?: ModelRef; title?: string; files?: Attached[]; from?: { name: string; key: string } }): Promise<AgentRecord> {
 		const meta = await this.meta(missionId);
 		const repo = this.repo(missionId);
 		const def = roleDef(o.role);
@@ -671,12 +714,19 @@ export class MissionManager {
 		record.conversationId = String(conversation.id);
 		this.#follow(missionId, record);
 		this.build.kick(missionId);
-		if (o.start !== false) await this.deliver(missionId, key, o.role === "lead" ? { from: "outpost", fromKey: "outpost", text: o.brief, kind: "brief", files: o.files } : { from: "Lead", fromKey: "lead", text: o.brief, kind: "brief" });
+		const from = o.from ?? (o.role === "lead" ? { name: "outpost", key: "outpost" } : { name: "Lead", key: "lead" });
+		if (o.start !== false) await this.deliver(missionId, key, { from: from.name, fromKey: from.key, text: o.brief, kind: "brief", files: o.files });
 		return record;
 	}
 
 	/** Put a message in an agent's inbox; it runs now if idle, after its current step otherwise. */
 	async deliver(missionId: string, to: string, m: { from: string; fromKey: string; text: string; kind: "brief" | "message" | "user"; files?: Attached[] }, requestId?: string) {
+		// A budget is a hard stop, not a hint: nothing wakes an agent past it, including outpost's own briefs.
+		const budget = this.budget(missionId);
+		if (budget.over) {
+			await this.#noteBudget(missionId, budget.spent, budget.cap);
+			if (m.kind !== "user") throw new Error(`This mission has spent $${budget.spent.toFixed(2)} of its $${budget.cap.toFixed(2)} budget, so outpost isn't briefing anyone. Raise missions.budgetUSD to continue.`);
+		}
 		const state = await this.state(missionId);
 		const target = state.agents[to];
 		if (!target || target.removed) throw new Error(`No agent "${to}" on this team. Use team_list.`);
@@ -735,6 +785,24 @@ export class MissionManager {
 	}
 
 	/** Stop every agent's current work (queued messages are withdrawn). */
+	/** Say it once, in the feed, and stop the team: a spent budget shouldn't look like an idle mission. */
+	async #noteBudget(missionId: string, spent: number, cap: number) {
+		if (this.#overBudget.has(missionId)) return;
+		this.#overBudget.add(missionId);
+		await this.log(missionId, { at: Date.now(), kind: "error", text: `Budget reached: the team has spent $${spent.toFixed(2)} of $${cap.toFixed(2)}. Agents stop here; raise missions.budgetUSD to continue.` }).catch(() => {});
+		await this.stopAll(missionId).catch(() => {});
+		this.#publishList();
+	}
+
+	/** Stop one agent's turn. The rest of the team keeps working. */
+	async stopAgent(missionId: string, key: string) {
+		const agent = (await this.state(missionId)).agents[key];
+		if (!agent || agent.removed) throw new HttpError(404, `No agent "${key}" on this team`);
+		const c = await this.ws.harness.conversation(Number(agent.conversationId) as any, ctx);
+		await c?.abort(ctx).catch(() => {});
+		await this.log(missionId, { at: Date.now(), agent: key, kind: "user", text: `${agent.name} was stopped` });
+	}
+
 	async stopAll(missionId: string) {
 		const state = await this.state(missionId);
 		await Promise.all(
@@ -801,6 +869,89 @@ export class MissionManager {
 		this.#publishList();
 	}
 
+	/** What archive took out of every list. */
+	async listArchived(): Promise<MissionMeta[]> {
+		const missions = (await this.ws.harness.snapshot(MissionsDoc, ctx))?.missions ?? {};
+		return Object.values(missions)
+			.filter((p) => p.archived)
+			.sort((a, b) => b.createdAt - a.createdAt);
+	}
+
+	/** Put an archived mission back: it appears in the lists again and its team picks up where it stopped. */
+	async unarchive(missionId: string): Promise<MissionMeta> {
+		const meta = await this.meta(missionId);
+		await this.ws.harness.commit(async (tx) => {
+			const all = await tx.doc(MissionsDoc);
+			if (!all.missions[missionId]) throw new HttpError(404, "No such mission");
+			delete all.missions[missionId]!.archived;
+		}, ctx);
+		this.#slugs.set(missionId, meta.slug ?? missionSlug(missionId, meta.name));
+		await this.resume(meta);
+		this.#publishList();
+		return this.meta(missionId);
+	}
+
+	/** Rename a mission. The goal is what the team was briefed on, so it is not editable here. */
+	async rename(missionId: string, name: string, user: User): Promise<MissionMeta> {
+		const clean = name.trim().replace(/\s+/g, " ").slice(0, 80);
+		if (!clean) throw new HttpError(400, "A mission needs a name");
+		const before = await this.meta(missionId);
+		await this.ws.harness.commit(async (tx) => {
+			const all = await tx.doc(MissionsDoc);
+			const p = all.missions[missionId];
+			if (!p) throw new HttpError(404, "No such mission");
+			p.name = clean;
+		}, ctx);
+		await this.log(missionId, { at: Date.now(), kind: "user", text: `${user.displayName} renamed the mission: “${before.name}” → “${clean}”` });
+		this.#publishList();
+		return this.meta(missionId);
+	}
+
+	/**
+	 * Take an agent off the team. Work it was holding goes back to the board so the build doesn't wait on somebody
+	 * who isn't there; its branch and worktree stay on disk (nothing is deleted).
+	 */
+	async removeAgent(missionId: string, key: string, user: User) {
+		const agent = (await this.state(missionId)).agents[key];
+		if (!agent || agent.removed) throw new HttpError(404, `No agent "${key}" on this team`);
+		if (key === "lead") throw new HttpError(409, "The lead runs the mission; archive the mission instead");
+		await this.stopAgent(missionId, key);
+		await this.ws.harness.commit(async (tx) => {
+			const st = (await tx.doc(MissionDoc, missionId, null)) as MissionState;
+			const a = st.agents[key];
+			if (!a) throw new HttpError(404, `No agent "${key}" on this team`);
+			a.removed = true;
+			pushActivity(st, { at: Date.now(), kind: "user", text: `${user.displayName} removed ${a.name} from the team` });
+			// Its questions can't be answered any more; close them so nothing waits on a missing agent's behalf.
+			for (const q of Object.values(st.questions)) if (q.agent === key && !q.answeredAt) q.answeredAt = Date.now();
+		}, ctx);
+		const held = Object.values((await this.backlog(missionId)).items).filter((i) => i.assignee === key || i.reviewer === key);
+		if (held.length)
+			await this.editBacklog(missionId, (b) => {
+				for (const h of held) {
+					const i = b.items[h.id];
+					if (!i) continue;
+					i.status = "todo";
+					delete i.assignee;
+					delete i.reviewer;
+					delete i.submitted;
+					i.briefed = false;
+					i.reviewBriefed = false;
+					i.nudges = 0;
+					pushHistory(i, "outpost", `Released: ${agent.name} left the team`);
+				}
+				return b.revision + 1;
+			});
+		this.#watchers.get(agent.conversationId)?.stop();
+		this.#watchers.delete(agent.conversationId);
+		this.#byConversation.delete(agent.conversationId);
+		this.build.kick(missionId, 50);
+		this.#publishList();
+		const note = agent.role === "reviewer" ? " If that was the only reviewer, work still merges without one." : "";
+		await this.tellLead(missionId, `${user.displayName} removed **${agent.name}** (${agent.role}) from the team.${held.length ? ` Tasks ${held.map((h) => h.id).join(", ")} went back to the board; outpost reassigns them.` : ""}${note}`);
+		return { removed: key, released: held.map((h) => h.id) };
+	}
+
 	// ------------------------------------------------------------------ internals
 
 	#follow(missionId: string, a: AgentRecord) {
@@ -809,8 +960,18 @@ export class MissionManager {
 		const w = new AgentWatcher(this.ws.harness, a.conversationId, (summary) => {
 			const all = this.summaries.get(missionId) ?? {};
 			const wasBusy = all[a.key]?.busy;
+			const before = all[a.key]?.error;
 			all[a.key] = summary;
 			if (wasBusy && !summary.busy) setTimeout(() => void this.build.agentIdle(missionId, a.key).catch((e) => console.warn(`[build ${missionId}] idle ${a.key}:`, e?.message ?? e)), 800);
+			// A turn that ends on an error is a mission-level fact, not a detail in one tile: it stops that
+			// agent and, if it was the lead, the stage. Say it once in the activity feed so the page and the
+			// home digest show it.
+			if (config.missionBudget > 0 && !this.#overBudget.has(missionId) && this.spend(missionId).cost >= config.missionBudget) {
+				const b = this.budget(missionId);
+				void this.#noteBudget(missionId, b.spent, b.cap).catch(() => {});
+			}
+			if (summary.error && summary.error !== before)
+				void this.log(missionId, { at: Date.now(), agent: a.key, kind: "error", text: `${a.name} stopped on an error: ${clip(summary.error, 200)}` }).catch((e) => console.warn(`[mission ${missionId}] error log:`, e?.message ?? e));
 			this.summaries.set(missionId, all);
 			hub.publish(this.channel(missionId), { t: "mission.agent", ws: this.ws.id, mission: missionId, key: a.key, summary });
 		});
@@ -941,7 +1102,8 @@ export class MissionManager {
 					const { missionId, me } = await this.#caller(api);
 					if (args.to === me.key) throw new Error("That's you.");
 					await this.deliver(missionId, args.to, { from: me.name, fromKey: me.key, text: args.text, kind: "message" }, `msg:${api.taskId}`);
-					await this.log(missionId, { at: Date.now(), agent: me.key, kind: "message", text: `${me.name} → ${args.to}: ${clip(args.text, 140)}` });
+					// `peer`: an agent talking to another agent. Useful when something is stuck; noise in the feed.
+					await this.log(missionId, { at: Date.now(), agent: me.key, kind: "message", peer: true, text: `${me.name} → ${args.to}: ${clip(args.text, 140)}` } as Activity);
 					return text(`Delivered to ${args.to}.`);
 				},
 			}),
@@ -1027,10 +1189,14 @@ export class MissionManager {
 					gate: Type.Union([Type.Literal("requirements"), Type.Literal("design")]),
 					summary: Type.String({ description: "two or three sentences: what's in it and what you need decided. Not the document." }),
 					items: Type.Optional(
-						Type.Array(Type.Object({ title: Type.String({ description: "the decision point, a few words" }), detail: Type.Optional(Type.String({ description: "one line of context, if the title isn't enough" })) }), {
-							maxItems: 12,
-							description: "what the user settles one by one: the choices, the open points, the things you'd most like checked. Say what you recommend where there is a recommendation.",
-						}),
+						Type.Array(
+							Type.Object({
+								title: Type.String({ maxLength: 90, description: "the question or choice, in one short line — not a section heading and not the prose" }),
+								detail: Type.Optional(Type.String({ maxLength: 280, description: "the one thing they need to decide it: the options, or your recommendation and why" })),
+								section: Type.Optional(Type.String({ maxLength: 120, description: "the heading in the document this is about, if it has one — the checklist then links straight to it" })),
+							}),
+							{ maxItems: 10, description: "the points you actually need an answer on. One line each: the document itself is on the tab, so do not restate it here." },
+						),
 					),
 				}),
 				execute: async (args, api) => {
@@ -1043,11 +1209,12 @@ export class MissionManager {
 					await this.ws.harness.commit(async (tx) => {
 						const st = (await tx.doc(MissionDoc, missionId, null)) as MissionState;
 						st.gates ??= {};
-						const items = (args.items ?? []).map((it, i) => ({ id: `i${i + 1}`, title: it.title.trim(), ...(it.detail?.trim() ? { detail: it.detail.trim() } : {}) }));
+						const items = (args.items ?? []).slice(0, 10).map((it, i) => ({ id: `i${i + 1}`, title: clip(it.title.trim(), 90), ...(it.detail?.trim() ? { detail: clip(it.detail.trim(), 280) } : {}), ...(it.section?.trim() ? { section: clip(it.section.trim(), 120) } : {}) }));
 						// A new request is a new checklist: verdicts on the previous one don't carry over.
 						st.gates[gate] = { status: "pending", summary: args.summary, ...(items.length ? { items, reviews: {} } : {}), requestedBy: me.name, requestedAt: Date.now(), ...(commit ? { commit } : {}) };
 						pushActivity(st, { at: Date.now(), agent: me.key, kind: "question", text: `${me.name} asks you to approve the ${gate} — see the ${gate === "requirements" ? "Requirements" : "Design"} tab` });
 					}, ctx);
+					this.#publishList();
 					return { ...text(`Submitted the ${gate} for review. The user decides on its tab; their decision arrives as a message. End your turn now.`), control: { terminate: true } };
 				},
 			}),

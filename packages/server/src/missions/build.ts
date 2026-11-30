@@ -190,10 +190,14 @@ export class BuildScheduler {
 				else if (a.kind === "verify") void this.#verify(missionId, a.id, a.commit);
 				else if (a.kind === "finished") {
 					await this.m.log(missionId, { at: Date.now(), kind: "stage", text: `All ${a.tasks} tasks are done and merged` });
+					// The build finishing is a fact outpost owns, so it moves the mission out of "build" itself. The
+					// lead's report is the bonus, not the trigger: a lead whose turn failed, or that forgot, used to
+					// leave a finished mission sitting in "Build" for good.
+					await this.m.setStage(missionId, "iterate", "the build is complete");
 					const retro = await this.writeRetro(missionId).catch((e) => (console.warn(`[build ${missionId}] retro:`, e?.message ?? e), undefined));
 					await this.m.tellLead(
 						missionId,
-						`All ${a.tasks} backlog tasks are done and merged into main. The App tab runs the latest main. Check the result against the requirements (the preview tool shows its status and logs), tell the user what was built, and set the stage to iterate.${retro ? `\n\noutpost wrote the facts of this build to **${retro}**. Read them, then call **retro_notes** with what went well, what to improve, and concrete actions for the next build (they go into every developer's brief from now on).` : ""}`,
+						`All ${a.tasks} backlog tasks are done and merged into main, and outpost moved the mission to **iterate**. The App tab runs the latest main. Look at it against the requirements (the preview tool shows its status and logs), tell the user what was built and what to try, and ask what they want next.${retro ? `\n\noutpost wrote the facts of this build to **${retro}**. Read them, then call **retro_notes** with what went well, what to improve, and concrete actions for the next build (they go into every developer's brief from now on).` : ""}`,
 					);
 				}
 			} catch (e: any) {

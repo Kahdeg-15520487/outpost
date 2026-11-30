@@ -592,3 +592,7 @@ a.attachment:hover { border-color: var(--line-2); box-shadow: var(--shadow); }
 /* Keyboard cursor (same keys as the Slides module) */
 .nav-on { outline: 2px solid var(--signal); outline-offset: 2px; border-radius: 9px; }
 .side-item.nav-on { background: rgba(124, 58, 237, .18); }
+
+/* A mission that is waiting on the user: the dot replaces the diamond, so the list reads at a glance. */
+.side-needs { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #d99a0b; box-shadow: 0 0 0 3px rgba(217, 154, 11, .18); }
+.side-item .ago { max-width: 46%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

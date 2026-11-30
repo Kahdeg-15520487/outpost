@@ -436,12 +436,28 @@ check("…with what there is to check on each one", (await count(".bl-pending .g
 	check("and Approve is off while it is flagged", await until("approve off", async () => (await page.$$eval(".bl-ap-actions .btn.primary", (bs) => (bs[0] as HTMLButtonElement).disabled)) === true));
 	await go(missionHash("backlog"));
 	must("the verdict survives a reload", await until("still flagged", () => count(".bl-review .gri.changes").then((n) => n === 1)));
-	// "Request changes" is one click: it sends every feature not marked as fine, with the note, and no second box.
-	check("no second box: the foot line says what Request changes will send", !(await page.$(".bl-ap-changes")) && /Approve is off until you mark the 1 item you flagged|not marked as fine/.test(await text(".bl-review .gate-foot-note")), await text(".bl-review .gate-foot-note"));
+	// One model everywhere: flagging holds Approve, and "Send N changes" sends exactly what was flagged — no
+	// second box, and nothing you didn't look at.
+	const foot = await text(".bl-review .gate-foot-note");
+	check("the foot line says Approve is held by the flagged feature and what Send changes will send", /Approve is off until 1 flagged item is fine or sent/.test(foot) && /sends that item and your notes/.test(foot), foot);
 	const asked = (await api("GET", `/api/w/${ws}/missions/${pid}`)).backlog.approval;
-	await clickText(".bl-ap-actions button", /^Request 1 change/);
+	await clickText(".bl-ap-actions button", /^Send 1 change/);
 	const sentChanges = await until("changes requested", async () => (await verdicts()).status === "changes" && (await verdicts()).comment);
-	check("Request changes sends what is not marked as fine, notes included", /\*\*F\d+ [^*]+\*\*: two columns, not three/.test(sentChanges ?? ""), sentChanges);
+	check("Send changes sends the flagged feature, notes included", /- \*\*F\d+ [^*]+\*\*: two columns, not three/.test(sentChanges ?? ""), sentChanges);
+	// The other half: with nothing flagged, the same button asks for a note instead of sending silence.
+	await reAsk();
+	await go(missionHash("backlog"));
+	must("with nothing flagged, Request changes opens a note box", await until("box", async () => {
+		if (!(await page.$(".bl-ap-changes"))) await clickText(".bl-ap-actions button", /^Request changes/);
+		return page.$(".bl-ap-changes textarea");
+	}));
+	await page.type(".bl-ap-changes textarea", "split the admin feature");
+	await clickText(".bl-ap-changes button", "Send to the team");
+	const typed = await until("typed change", async () => {
+		const a = await verdicts();
+		return a.status === "changes" && /split the admin feature/.test(a.comment ?? "") ? a.comment : undefined;
+	});
+	check("…and sends what was typed", !!typed, typed);
 	check("…and the team is told", (await api("GET", `/api/w/${ws}/missions/${pid}`)).state.activity.some((a: any) => /asked for backlog changes/.test(a.text)));
 	check("the review it was decided from is kept on the record", !!asked.reviews);
 	await (await Workspace.get(ws)).harness.commit(async (tx: any) => {

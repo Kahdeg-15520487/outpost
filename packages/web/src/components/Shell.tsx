@@ -162,7 +162,7 @@ export function Shell({ user, onSignOut }: { user: User; onSignOut: () => void }
 		addEventListener("focus", loadModels);
 		return () => removeEventListener("focus", loadModels);
 	}, [wsId]);
-	const { docs, modules, archived, missions } = useWorkspace(ws?.id);
+	const { docs, modules, archived, missions, archivedMissions } = useWorkspace(ws?.id);
 	const proposed = useConnections(ws?.id).proposals.filter((p) => p.status === "pending").length;
 	const updated = useAppUpdated();
 	const chats = useMemo(() => Object.values(docs.chats.chats).filter((c) => !c.archived).sort((a, b) => b.updatedAt - a.updatedAt), [docs.chats]);
@@ -170,6 +170,9 @@ export function Shell({ user, onSignOut }: { user: User; onSignOut: () => void }
 	const canEditChats = ws?.role !== "viewer";
 	const restoreChat = async (id: string) => {
 		await api.patch(`/api/w/${ws!.id}/chats/${id}`, { archived: false });
+	};
+	const restoreMission = async (id: string) => {
+		await api.post(`/api/w/${ws!.id}/missions/${id}/unarchive`, {});
 	};
 	const pending = Object.values(docs.approvals.actions).filter((a) => a.status === "pending").length + Object.values(docs.grants.requests).filter((r) => r.status === "pending").length;
 
@@ -305,13 +308,24 @@ export function Shell({ user, onSignOut }: { user: User; onSignOut: () => void }
 									</a>
 								)}
 								{ws &&
-									missions.map((p) => (
-										<a key={p.id} className={`side-item ${route.page === "mission" && route.mission === p.id ? "on" : ""}`} href={missionHref(ws.id, p.id)} title={p.goal}>
-											<span className="ico">◈</span>
-											<span className="t">{p.name}</span>
-											<span className="ago">{p.stage}</span>
-										</a>
-									))}
+									missions.map((p) => {
+										// "needs you" outranks the stage: a mission stopped on a decision is the one to open.
+										const waiting = p.waiting ?? [];
+										return (
+											<a
+												key={p.id}
+												className={`side-item ${route.page === "mission" && route.mission === p.id ? "on" : ""}`}
+												href={missionHref(ws.id, p.id)}
+												title={`${p.goal}${waiting.length ? `
+
+Waiting on you: ${waiting.join(", ")}` : ""}`}
+											>
+												<span className="ico">{waiting.length ? <span className="side-needs" aria-hidden /> : "◈"}</span>
+												<span className="t">{p.name}</span>
+												<span className="ago">{waiting.length ? waiting.join(", ") : p.stage}</span>
+											</a>
+										);
+									})}
 							</>
 						)}
 					</div>
@@ -406,9 +420,9 @@ export function Shell({ user, onSignOut }: { user: User; onSignOut: () => void }
 								);
 							})}
 					</div>
-					{archived.length + archivedChats.length > 0 && (
+					{archived.length + archivedChats.length + archivedMissions.length > 0 && (
 						<div className="side-section">
-							<SectionHead id="archived" title="Archived" count={archived.length + archivedChats.length} folded={isFolded("archived")} onToggle={() => fold("archived")} />
+							<SectionHead id="archived" title="Archived" count={archived.length + archivedChats.length + archivedMissions.length} folded={isFolded("archived")} onToggle={() => fold("archived")} />
 							{!isFolded("archived") &&
 								ws &&
 								archivedChats.map((c) => (
@@ -424,6 +438,24 @@ export function Shell({ user, onSignOut }: { user: User; onSignOut: () => void }
 												{ label: "Restore", icon: "▣", onSelect: () => restoreChat(c.id), hidden: !canEditChats },
 												{ label: "Open", icon: "⤢", onSelect: () => navigate(chatHref(ws.id, c.id)) },
 												{ label: "Copy link", icon: "⧉", onSelect: () => copyLink(`#/w/${ws.id}/c/${c.id}`) },
+											]}
+										/>
+									</div>
+								))}
+							{!isFolded("archived") &&
+								ws &&
+								archivedMissions.map((p) => (
+									<div key={p.id} data-mission-id={p.id} className={`side-row archived ${menuOpen === `m:${p.id}` ? "menu-open" : ""}`}>
+										<a className="side-item archived" href={missionHref(ws.id, p.id)} title={`${p.name} — archived (${p.stage})`}>
+											<span className="ico">◈</span>
+											<span className="t">{p.name}</span>
+										</a>
+										<RowMenu
+											label={p.name}
+											onOpenChange={(o) => setMenuOpen(o ? `m:${p.id}` : undefined)}
+											items={[
+												{ label: "Restore", icon: "▣", onSelect: () => void restoreMission(p.id).catch((e) => reportError(e.message)) },
+												{ label: "Open", icon: "⤢", onSelect: () => navigate(missionHref(ws.id, p.id)) },
 											]}
 										/>
 									</div>

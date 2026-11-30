@@ -4,7 +4,7 @@ import { api, type AgentRecord, type Backlog, type BacklogItem, type Feedback, t
 import { timeAgo } from "../store";
 import { Markdown } from "./bits";
 import { askConfirm, reportError } from "../dialogs";
-import { ReviewChecklist, reviewFootNote } from "./ReviewChecklist";
+import { changesFromFlags, ReviewChecklist, reviewFootNote } from "./ReviewChecklist";
 
 const COLUMNS: { id: ItemStatus; label: string }[] = [
 	{ id: "todo", label: "To do" },
@@ -195,8 +195,9 @@ function ApprovalBar({ base, backlog, canEdit, blockers, gatesLeft }: { base: st
 	};
 	const reviews = { ...(a.reviews ?? {}), ...local };
 	const items = a.items ?? [];
-	// "Looks right" is the only thing that keeps a feature out of the change request.
-	const open = items.filter((it) => reviews[it.id]?.verdict !== "ok");
+	const flagged = items.filter((it) => reviews[it.id]?.verdict === "changes");
+	const [writing, setWriting] = useState(false);
+	const [note, setNote] = useState("");
 	const verdict = async (id: string, v?: "ok" | "changes", note?: string) => {
 		const previous = local[id];
 		setLocal((l) => ({ ...l, [id]: v ? { verdict: v, ...(v === "changes" && note ? { note } : {}), by: "", at: Date.now() } : (undefined as any) }));
@@ -224,8 +225,17 @@ function ApprovalBar({ base, backlog, canEdit, blockers, gatesLeft }: { base: st
 				</div>
 				{canEdit && (
 					<div className="bl-ap-actions">
-						<button className="btn small" disabled={busy || (items.length > 0 && open.length === 0)} onClick={() => act("changes")} title={open.length ? "Sends every feature you haven't marked as fine" : items.length ? "Every feature is marked as fine — approve, or un-tick one" : undefined}>
-							{items.length ? `Request ${open.length} change${open.length === 1 ? "" : "s"}` : "Request changes"}
+						<button
+							className="btn small"
+							disabled={busy}
+							onClick={() => {
+								const notes = changesFromFlags(items, reviews);
+								if (notes) act("changes", { comment: notes });
+								else setWriting(true);
+							}}
+							title={flagged.length ? "Sends the features you flagged, with your notes" : "Say what should change — or flag features below and send those"}
+						>
+							{flagged.length ? `Send ${flagged.length} change${flagged.length === 1 ? "" : "s"}` : "Request changes"}
 						</button>
 						<button
 							className="btn primary small"
@@ -238,10 +248,29 @@ function ApprovalBar({ base, backlog, canEdit, blockers, gatesLeft }: { base: st
 					</div>
 				)}
 			</div>
+			{writing && (
+				<form
+					className="bl-ap-changes"
+					onSubmit={(e) => {
+						e.preventDefault();
+						if (note.trim()) act("changes", { comment: note.trim() });
+					}}
+				>
+					<textarea className="input" rows={3} autoFocus placeholder="What should change in the plan?" value={note} onChange={(e) => setNote(e.target.value)} />
+					<div className="row" style={{ justifyContent: "flex-end" }}>
+						<button type="button" className="btn ghost small" onClick={() => setWriting(false)}>
+							Cancel
+						</button>
+						<button className="btn primary small" disabled={busy || !note.trim()}>
+							Send to the team
+						</button>
+					</div>
+				</form>
+			)}
 			{items.length > 0 ? (
 				<div className="bl-review">
 					<ReviewChecklist items={items} reviews={reviews} disabled={!canEdit || busy} onVerdict={verdict} what="Each feature is one decision; the board below is the whole plan." />
-					{canEdit && <div className="gate-foot-note muted">{reviewFootNote(items, reviews, open.length)}</div>}
+					{canEdit && <div className="gate-foot-note muted">{reviewFootNote(items, reviews)}</div>}
 				</div>
 			) : (
 				<div className="gate-summary">
@@ -336,8 +365,17 @@ function PendingBar({ base, backlog, canEdit, blockers, feedback, onOpen }: { ba
 						)}
 						{canEdit && (
 							<span className="pd-actions">
-								<button className="btn small" disabled={busy || openOf(items.map((i) => i.id)).length === 0} onClick={() => act("pending-changes", fb ? { feedback: fb } : {})} title={openOf(items.map((i) => i.id)).length ? "Sends every item you haven't marked as fine" : "Everything here is marked as fine — approve it"}>
-									{groups.size > 1 ? "Request changes" : `Request ${openOf(items.map((i) => i.id)).length} change${openOf(items.map((i) => i.id)).length === 1 ? "" : "s"}`}
+								<button
+									className="btn small"
+									disabled={busy}
+									onClick={() => {
+										const notes = changesFromFlags(items, reviews);
+										if (notes) act("pending-changes", fb ? { feedback: fb, comment: notes } : { comment: notes });
+										else reportError("Flag the items that need changing first: Send changes sends what you flagged.");
+									}}
+									title={flaggedOf(items.map((i) => i.id)).length ? "Sends the items you flagged, with your notes" : "Flag the items that need changing first"}
+								>
+									{flaggedOf(items.map((i) => i.id)).length ? `Send ${flaggedOf(items.map((i) => i.id)).length} change${flaggedOf(items.map((i) => i.id)).length === 1 ? "" : "s"}` : "Request changes"}
 								</button>
 								<button
 									className="btn primary small"

@@ -68,6 +68,7 @@ export function useWorkspace(ws: string | undefined) {
 	const [archived, setArchived] = useState<Module[]>([]);
 	const [modulesTick, setTick] = useState(0);
 	const [missions, setMissions] = useState<MissionMeta[]>([]);
+	const [archivedMissions, setArchivedMissions] = useState<MissionMeta[]>([]);
 	const [missionsTick, setMissionsTick] = useState(0);
 	useEffect(() => {
 		if (!ws) return;
@@ -97,20 +98,25 @@ export function useWorkspace(ws: string | undefined) {
 	useEffect(() => {
 		if (!ws) return;
 		let live = true;
-		api.get(`/api/w/${ws}/missions`).then((r) => live && setMissions(r.missions)).catch(() => {});
+		api.get(`/api/w/${ws}/missions`).then((r) => {
+			if (!live) return;
+			setMissions(r.missions);
+			setArchivedMissions(r.archived ?? []);
+		}).catch(() => {});
 		return () => {
 			live = false;
 		};
 	}, [ws, missionsTick, reconnects]);
-	return { docs, modules, archived, missions };
+	return { docs, modules, archived, missions, archivedMissions };
 }
 
 export const missionHref = (ws: string, mission: string, tab?: string) => `#/w/${ws}/missions/${mission}${tab ? `?tab=${tab}` : ""}`;
 
 // ------------------------------------------------------------------ missions (agent teams)
 
-export type MissionLive = { mission?: MissionMeta; state: MissionState; backlog: Backlog; summaries: Record<string, AgentSummary>; head: string; repoTick: number; preview: PreviewInfo };
-const emptyMission: MissionLive = { state: { agents: {}, order: [], questions: {}, activity: [] }, backlog: { items: {}, seq: { feature: 0, pbi: 0, task: 0 }, approval: { status: "draft" }, revision: 0 }, summaries: {}, head: "", repoTick: 0, preview: { status: "off", logSeq: 0 } };
+export type MissionBudget = { cap: number; spent: number; over: boolean };
+export type MissionLive = { mission?: MissionMeta; state: MissionState; backlog: Backlog; summaries: Record<string, AgentSummary>; head: string; repoTick: number; preview: PreviewInfo; budget?: MissionBudget };
+const emptyMission: MissionLive = { budget: { cap: 0, spent: 0, over: false }, state: { agents: {}, order: [], questions: {}, activity: [] }, backlog: { items: {}, seq: { feature: 0, pbi: 0, task: 0 }, approval: { status: "draft" }, revision: 0 }, summaries: {}, head: "", repoTick: 0, preview: { status: "off", logSeq: 0 } };
 
 /** A mission's team, agent summaries and repo head, live over the socket. */
 export function useMission(ws: string, mission: string): MissionLive {
@@ -119,7 +125,7 @@ export function useMission(ws: string, mission: string): MissionLive {
 		setLive(emptyMission);
 		const off = socket.on((m) => {
 			if (m.ws !== ws) return;
-			if (m.t === "mission.snapshot" && m.missionId === mission) setLive((l) => ({ mission: m.mission, state: m.state, backlog: m.backlog ?? l.backlog, summaries: m.summaries, head: m.head, repoTick: l.repoTick + 1, preview: m.preview ?? l.preview }));
+			if (m.t === "mission.snapshot" && m.missionId === mission) setLive((l) => ({ mission: m.mission, state: m.state, backlog: m.backlog ?? l.backlog, summaries: m.summaries, head: m.head, repoTick: l.repoTick + 1, preview: m.preview ?? l.preview, budget: m.budget ?? l.budget }));
 			else if (m.mission !== mission) return;
 			else if (m.t === "mission.state") setLive((l) => ({ ...l, state: m.state }));
 			else if (m.t === "mission.backlog") setLive((l) => ({ ...l, backlog: m.backlog }));

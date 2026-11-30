@@ -142,7 +142,7 @@ export type HomeChatActivity = {
 	/** A model-written line about it, when one has been asked for and is still current. */
 	summary?: string;
 };
-export type HomeMissionActivity = { id: string; name: string; stage: string; open: number; changes: number; lastAt?: number };
+export type HomeMissionActivity = { id: string; name: string; stage: string; open: number; reviews: number; changes: number; lastAt?: number };
 export type Home = {
 	/** Everything after `since` counts as "while you were away". */
 	since: number;
@@ -161,8 +161,10 @@ export type Home = {
 		lastChat?: { id: string; title: string; at: number };
 		approvals: { id: string; summary: string; airlock: string; at: number; requestedBy: string }[];
 		questions: { missionId: string; mission: string; agent: string; text: string; at: number }[];
+		/** Mission documents and plans waiting on a decision: the other half of "needs you". */
+		reviews: { missionId: string; mission: string; what: "requirements" | "design" | "backlog"; items: number; at: number }[];
 	};
-	missions: { id: string; name: string; stage: string; open: number; lastAt?: number }[];
+	missions: { id: string; name: string; stage: string; open: number; reviews: number; lastAt?: number }[];
 };
 
 const toolList = (tools: Record<string, number>) => Object.entries(tools).map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count);
@@ -232,15 +234,26 @@ export async function home(ws: Workspace, user: User): Promise<Home> {
 	const missions = await ws.missions.list();
 	const missionRows: HomeMissionActivity[] = [];
 	const questions: Home["pickup"]["questions"] = [];
+	const reviews: Home["pickup"]["reviews"] = [];
 	for (const meta of missions.filter((p) => !p.archived)) {
 		const state = await ws.missions.state(meta.id);
 		const open = Object.values(state.questions ?? {}).filter((q) => !q.answeredAt);
 		const changes = (state.activity ?? []).filter((a) => a.at > since);
 		const last = (state.activity ?? []).at(-1);
-		missionRows.push({ id: meta.id, name: meta.name, stage: meta.stage, open: open.length, changes: changes.length, ...(last ? { lastAt: last.at } : {}) });
+		// What is waiting on the user: a document gate or a backlog approval is as much a stop as a question.
+		const waiting: Home["pickup"]["reviews"] = [];
+		for (const gate of ["requirements", "design"] as const) {
+			const g = state.gates?.[gate];
+			if (g?.status === "pending") waiting.push({ missionId: meta.id, mission: meta.name, what: gate, items: g.items?.length ?? 0, at: g.requestedAt ?? state.activity.at(-1)?.at ?? 0 });
+		}
+		const backlog = await ws.missions.backlog(meta.id).catch(() => undefined);
+		if (backlog?.approval.status === "pending") waiting.push({ missionId: meta.id, mission: meta.name, what: "backlog", items: backlog.approval.items?.length ?? 0, at: backlog.approval.requestedAt ?? 0 });
+		reviews.push(...waiting);
+		missionRows.push({ id: meta.id, name: meta.name, stage: meta.stage, open: open.length, reviews: waiting.length, changes: changes.length, ...(last ? { lastAt: last.at } : {}) });
 		for (const q of open) questions.push({ missionId: meta.id, mission: meta.name, agent: q.agent, text: clip(q.text, 160), at: q.at });
 	}
 	questions.sort((a, b) => b.at - a.at);
+	reviews.sort((a, b) => b.at - a.at);
 
 	const lastChatMeta = Object.values(chats?.chats ?? {})
 		.filter((c: ChatMeta) => !c.archived)
@@ -267,6 +280,7 @@ export async function home(ws: Workspace, user: User): Promise<Home> {
 			...(lastChatMeta ? { lastChat: { id: lastChatMeta.id, title: lastChatMeta.title, at: lastChatMeta.updatedAt } } : {}),
 			approvals: pendingApprovals.slice(0, 10).map((a) => ({ id: a.id, summary: clip(a.summary, 140), airlock: a.airlock, at: a.createdAt, requestedBy: a.requestedBy?.name ?? "Agent" })),
 			questions: questions.slice(0, 10),
+			reviews: reviews.slice(0, 10),
 		},
 		missions: missionRows.sort((a, b) => (b.lastAt ?? 0) - (a.lastAt ?? 0)),
 	};

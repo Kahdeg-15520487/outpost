@@ -1,10 +1,16 @@
 import { useEffect, useState } from "react";
 import { api, type ModelInfo, type Workspace } from "../api";
+import { CustomProviderDialog, type CustomModelSpec, type CustomProviderApi, type ExistingCustomProvider } from "./CustomProviderDialog";
 import { OAuthSignIn, type LoginView } from "./OAuthSignIn";
-import { reportError } from "../dialogs";
+import { askConfirm, reportError } from "../dialogs";
 import { NavToggle } from "./bits";
 
 type Provider = { id: string; name: string; configured: boolean; source?: string; editable: boolean; stored: boolean; oauthOnly: boolean; models: number;
+	custom?: boolean;
+	api?: CustomProviderApi;
+	baseUrl?: string;
+	keyless?: boolean;
+	customModels?: CustomModelSpec[];
 	/** Present when outpost offers a sign-in flow for this provider (GitHub Copilot). */
 	oauth?: { button: string; signedIn: boolean; account?: string; login?: LoginView | null };
 };
@@ -27,6 +33,7 @@ export function SettingsPage({ ws, onChanged, onManageModels }: { ws: Workspace;
 	const [key, setKey] = useState("");
 	const [filter, setFilter] = useState("");
 	const [signInFor, setSignInFor] = useState<string>();
+	const [customWizard, setCustomWizard] = useState<"create" | ExistingCustomProvider>();
 	const isOwner = ws.role === "owner";
 
 	const loadProviders = () =>
@@ -142,7 +149,12 @@ export function SettingsPage({ ws, onChanged, onManageModels }: { ws: Workspace;
 							</div>
 						</div>
 						<div className="card">
-							<h3 style={{ margin: "0 0 4px", font: "600 17px var(--display)" }}>Model providers</h3>
+							<div className="row" style={{ marginBottom: 4 }}>
+								<h3 className="grow" style={{ margin: 0, font: "600 17px var(--display)" }}>Model providers</h3>
+								<button className="btn small" onClick={() => setCustomWizard("create")}>
+									+ Custom provider
+								</button>
+							</div>
 							<div className="muted" style={{ fontSize: 12.5, marginBottom: 10, lineHeight: 1.55 }}>
 								{only.length ? (
 									<>
@@ -165,11 +177,22 @@ export function SettingsPage({ ws, onChanged, onManageModels }: { ws: Workspace;
 							<div style={{ maxHeight: 520, overflowY: "auto" }}>
 								{providers
 									.filter((p) => !filter || p.name.toLowerCase().includes(filter.toLowerCase()))
-									.sort((a, b) => Number(b.configured) - Number(a.configured) || Number(!!b.oauth) - Number(!!a.oauth) || a.name.localeCompare(b.name))
+									.sort((a, b) => Number(b.configured) - Number(a.configured) || Number(!!b.custom) - Number(!!a.custom) || Number(!!b.oauth) - Number(!!a.oauth) || a.name.localeCompare(b.name))
 									.map((p) => (
 										<div key={p.id} className="list-row" style={{ flexWrap: "wrap" }}>
 											<span className="grow">
-												{p.name} <span className="mono muted" style={{ fontSize: 11 }}>{p.id} · {p.models} models</span>
+												{p.name}{" "}
+												{p.custom && (
+													<span className="pill" style={{ fontSize: 10, verticalAlign: "middle", marginRight: 4 }}>
+														custom
+													</span>
+												)}
+												<span className="mono muted" style={{ fontSize: 11 }}>{p.id} · {p.models} models</span>
+												{p.custom && p.baseUrl && (
+													<div className="mono muted" style={{ fontSize: 11 }}>
+														{p.api} · {p.baseUrl}
+													</div>
+												)}
 												{p.oauth?.signedIn ? (
 													<div className="mono muted" style={{ fontSize: 11 }}>
 														signed in{p.oauth.account ? ` as ${p.oauth.account}` : ""} · token refreshes automatically
@@ -183,6 +206,44 @@ export function SettingsPage({ ws, onChanged, onManageModels }: { ws: Workspace;
 												)}
 											</span>
 											{p.configured ? <span className="pill ok">ready</span> : <span className="pill">not set</span>}
+											{p.custom && (
+												<>
+													<button
+														className="btn ghost small"
+														onClick={() =>
+															setCustomWizard({
+																id: p.id,
+																name: p.name,
+																api: p.api ?? "openai-completions",
+																baseUrl: p.baseUrl ?? "",
+																keyless: p.keyless,
+																stored: p.stored,
+																customModels: p.customModels,
+															})
+														}
+													>
+														Edit
+													</button>
+													<button
+														className="btn ghost small"
+														onClick={async () => {
+															const ok = await askConfirm({
+																title: `Remove ${p.name}?`,
+																body: "This removes the custom provider and deletes its stored API key.",
+																confirmLabel: "Remove",
+																danger: true,
+															});
+															if (!ok) return;
+															await api.del(`/api/providers/custom/${encodeURIComponent(p.id)}`);
+															loadProviders();
+															loadModels();
+															onChanged();
+														}}
+													>
+														Delete
+													</button>
+												</>
+											)}
 											{p.oauth && p.editable ? (
 												p.oauth.signedIn ? (
 													<button className="btn ghost small" onClick={() => api.del(`/api/providers/${p.id}/oauth`).then(() => (loadProviders(), loadModels(), onChanged()))}>
@@ -257,6 +318,17 @@ export function SettingsPage({ ws, onChanged, onManageModels }: { ws: Workspace;
 					</div>
 				</div>
 			</div>
+			{customWizard && (
+				<CustomProviderDialog
+					existing={customWizard === "create" ? undefined : customWizard}
+					onSaved={() => {
+						loadProviders();
+						loadModels();
+						onChanged();
+					}}
+					onClose={() => setCustomWizard(undefined)}
+				/>
+			)}
 		</div>
 	);
 }

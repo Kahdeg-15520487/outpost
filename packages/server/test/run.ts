@@ -29,6 +29,7 @@ const SUITES: { name: string; file: string; what: string }[] = [
 	{ name: "home", file: "home.ts", what: "workspace homepage: away digest, seen boundary, summaries" },
 	{ name: "smoke", file: "smoke.ts", what: "HTTP/WS end to end: chat, modules, sharing, airlocks, files, blueprints" },
 	{ name: "providers", file: "providers.ts", what: "models.only: which model providers this instance offers, in Settings and the picker" },
+	{ name: "custom-providers", file: "custom-providers.ts", what: "custom provider wizard: probing endpoints, capability detection, live streaming, persistence, edit and delete" },
 	{ name: "render", file: "render-check.ts", what: "module_screenshot (browser)" },
 	{ name: "ui", file: "ui.ts", what: "web app in a browser: home page, chat, menus, picker, mission page" },
 	{ name: "offline", file: "offline.ts", what: "backend disconnect: banner, toast, failed actions, recovery" },

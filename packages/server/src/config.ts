@@ -207,6 +207,8 @@ export const config = {
 	workspaceDir: join(dataDir, "workspaces"),
 	/** Keys entered in Settings, AES-256-GCM encrypted with `secret`. */
 	credentialsFile: join(dataDir, "credentials.enc.json"),
+	/** Custom providers added from Settings (metadata + model capabilities; keys live in credentials.enc.json). */
+	customProvidersFile: join(dataDir, "custom-providers.json"),
 	webDist: join(repoRoot, "packages", "web", "dist"),
 	defaultModel,
 	providers: file.models?.providers ?? {},

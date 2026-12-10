@@ -2,8 +2,10 @@ import { createModels, defaultProviderAuthContext, fauxAssistantMessage, fauxPro
 import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import { config } from "../config.ts";
 import { OutpostCredentialStore } from "./credentials.ts";
+import { buildCustomProvider, CustomProviderStore, type CustomProviderSpec } from "./custom-providers.ts";
 
 export const credentials = new OutpostCredentialStore();
+export const customProviders = new CustomProviderStore();
 
 export const DEMO_MODEL = { provider: "outpost-demo", modelId: "demo" } as const;
 
@@ -123,10 +125,16 @@ export function createOutpostModels(): MutableModels {
 	const builtins = builtinProviders();
 	const { offered, unknownOnly, ignored } = offeredProviders(builtins, { only: config.onlyProviders, providers: config.providers });
 	for (const provider of offered) models.setProvider(provider);
+	const customs = customProviders.list();
+	for (const spec of customs) {
+		if (config.providers[spec.id]?.enabled === false) continue;
+		models.setProvider(buildCustomProvider(spec));
+	}
 	if (config.demoModel) models.setProvider(demoProvider());
 	if (unknownOnly.length) console.warn(`outpost: models.only names unknown provider id(s): ${unknownOnly.join(", ")}. Known: ${builtins.map((p) => p.id).join(", ")}`);
 	if (ignored.length) console.warn(`outpost: models.providers.${ignored.join(", models.providers.")} configured, but models.only doesn't offer ${ignored.length === 1 ? "it" : "them"} — ignored`);
-	const unknown = Object.keys(config.providers).filter((id) => !builtins.some((p) => p.id === id));
+	const knownIds = new Set([...builtins.map((p) => p.id), ...customs.map((c) => c.id)]);
+	const unknown = Object.keys(config.providers).filter((id) => !knownIds.has(id));
 	if (unknown.length) console.warn(`outpost: unknown provider id(s) in config: ${unknown.join(", ")}. Known: ${builtins.map((p) => p.id).join(", ")}`);
 	for (const [id, entry] of Object.entries(config.providers)) {
 		const ref = /^\$\{?(\w+)\}?$/.exec(entry.apiKey ?? "")?.[1];
@@ -136,6 +144,26 @@ export function createOutpostModels(): MutableModels {
 }
 
 export const models = createOutpostModels();
+
+export function builtinProviderIds(): string[] {
+	return builtinProviders().map((p) => p.id);
+}
+
+/** Save a custom provider and register it live in the model registry (no restart required). */
+export function upsertCustomProvider(spec: CustomProviderSpec): CustomProviderSpec {
+	const saved = customProviders.upsert(spec);
+	if (config.providers[saved.id]?.enabled !== false) models.setProvider(buildCustomProvider(saved));
+	return saved;
+}
+
+/** Remove a custom provider from disk, credential store, and the live model registry. */
+export async function removeCustomProvider(id: string): Promise<boolean> {
+	const existed = customProviders.delete(id);
+	if (!existed) return false;
+	models.deleteProvider(id);
+	await credentials.delete(id);
+	return true;
+}
 
 export async function listModels() {
 	const available = await models.getAvailable().catch(() => [] as const);
@@ -150,12 +178,26 @@ export async function listModels() {
 }
 
 export async function listProviders() {
+	const customById = new Map(customProviders.list().map((c) => [c.id, c]));
 	const result = [];
 	for (const p of models.getProviders()) {
 		if (p.id === DEMO_MODEL.provider) continue;
+		const custom = customById.get(p.id);
 		const managed = credentials.managedByConfig(p.id);
 		const check = await models.checkAuth(p.id).catch(() => undefined);
-		const source = managed ?? (credentials.oauth(p.id) ? "OAuth sign-in (encrypted store)" : credentials.stored(p.id) ? "Settings (encrypted store)" : check?.source ? `environment (${check.source})` : check ? "environment" : undefined);
+		const source =
+			managed ??
+			(credentials.oauth(p.id)
+				? "OAuth sign-in (encrypted store)"
+				: credentials.stored(p.id)
+					? "Settings (encrypted store)"
+					: custom?.keyless && check
+						? "no key required"
+						: check?.source
+							? `environment (${check.source})`
+							: check
+								? "environment"
+								: undefined);
 		result.push({
 			id: p.id,
 			name: p.name ?? p.id,
@@ -166,6 +208,15 @@ export async function listProviders() {
 			stored: credentials.stored(p.id),
 			oauthOnly: !p.auth.apiKey,
 			models: models.getModels(p.id).length,
+			...(custom
+				? {
+						custom: true as const,
+						api: custom.api,
+						baseUrl: custom.baseUrl,
+						keyless: !!custom.keyless,
+						customModels: custom.models,
+					}
+				: {}),
 		});
 	}
 	return result;

@@ -342,7 +342,7 @@ body.nav-locked { overflow: hidden; }
 	.ip { width: min(440px, 100vw); }
 
 	/* --- dialogs become sheets: they grow from the bottom edge where the thumbs are */
-	.dialog, .dialog.mp-dialog, .ask-dialog, .tx-dialog, .bp-sheet {
+	.dialog, .dialog.mp-dialog, .dialog.cp-dialog, .ask-dialog, .tx-dialog, .bp-sheet {
 		left: 0;
 		right: 0;
 		top: auto;
@@ -354,7 +354,7 @@ body.nav-locked { overflow: hidden; }
 		padding: 18px 15px calc(16px + env(safe-area-inset-bottom, 0px));
 		animation: sheet .22s ease-out;
 	}
-	.dialog.mp-dialog { top: auto; height: min(92dvh, 720px); max-height: 92dvh; }
+	.dialog.mp-dialog, .dialog.cp-dialog { top: auto; height: min(92dvh, 720px); max-height: 92dvh; }
 	.bp-sheet { padding: 0; }
 	.bp-sheet-body { padding: 14px; }
 	.bp-sheet-head { padding: 14px 14px 10px; gap: 10px; }
@@ -374,7 +374,9 @@ body.nav-locked { overflow: hidden; }
 	/* 16px keeps iOS from zooming into the field and never zooming back out. */
 	.dialog .input, .ask-input, .dialog select, .dialog textarea { font-size: 16px; }
 	.tx-dialog .btn { flex: 1; justify-content: center; }
-	.mp-dialog .mp-list { min-height: 120px; }
+	.mp-dialog .mp-list, .cp-dialog .cp-list { min-height: 120px; }
+	.cp-caps { padding-left: 0; }
+	.cp-num { width: 76px; }
 	.mp-model { padding-left: 14px; }
 
 	/* --- export/import, resources, preview dialogs */

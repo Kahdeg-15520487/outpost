@@ -1272,6 +1272,66 @@ async function archivedChatsAndDialogs(ws: string) {
 	const grown = await page.$eval(".gwin-frame iframe", (f) => ({ width: f.offsetWidth, transform: getComputedStyle(f).transform, box: Math.round(f.parentElement!.getBoundingClientRect().width) }));
 	check("a module frame is re-measured when the window grows", grown.transform === "none" && Math.abs(grown.width - grown.box) <= 1, { small, grown });
 	await viewport(1280, 900);
+
+	// ------------------------------------------------------------------ custom provider wizard in Settings
+	console.log("custom provider wizard");
+	const { createServer } = await import("node:http");
+	const mockProv = await new Promise<{ url: string; close: () => Promise<void> }>((resolve) => {
+		const srv = createServer((req, res) => {
+			if (req.url === "/v1/models") {
+				res.writeHead(200, { "content-type": "application/json" }).end(
+					JSON.stringify({
+						data: [
+							{ id: "ui-reasoner", name: "UI Reasoner", context_length: 131072, max_output_tokens: 16384, supports_reasoning: true, supports_vision: true },
+							{ id: "text-embedding-3-small" },
+						],
+					}),
+				);
+				return;
+			}
+			res.writeHead(404).end();
+		});
+		srv.listen(0, "127.0.0.1", () => resolve({ url: `http://127.0.0.1:${(srv.address() as any).port}`, close: () => new Promise((r) => srv.close(() => r())) }));
+	});
+	try {
+		await go(`#/w/${ws}/settings`);
+		await until("settings providers", () => text("body").then((t) => /Model providers/.test(t)));
+		await clickText("button", /\+ Custom provider/);
+		await until("custom provider dialog", () => page.$(".cp-dialog"));
+		await page.type('.cp-dialog input[placeholder*="Local Ollama"]', "UI Custom Box");
+		await page.type('.cp-dialog input[placeholder*="api.example.com"]', mockProv.url);
+		await page.type('.cp-dialog input[type="password"]', "sk-ui-test");
+		await clickText(".cp-dialog button", /Query models/);
+		await until("wizard step 2", () => page.$(".cp-list .cp-row"), 10_000);
+		const step2 = await page.evaluate(() => {
+			const rows = [...document.querySelectorAll(".cp-list .cp-row")];
+			return rows.map((r) => ({
+				id: r.querySelector(".cp-id")?.textContent ?? "",
+				checked: (r.querySelector('input[type="checkbox"]') as HTMLInputElement).checked,
+			}));
+		});
+		check("wizard probes models and leaves non-chat unchecked by default", step2.length === 2 && step2[0]?.checked === true && step2[1]?.checked === false, step2);
+		await clickText(".cp-dialog button", /Create provider/);
+		await until("wizard closed", async () => !(await page.$(".cp-dialog")), 8000);
+		check("custom provider appears in Settings list as ready", await until("custom row", () => text(".settings-grid").then((t) => /UI Custom Box/.test(t) && /ui-custom-box/.test(t))));
+		await shot("custom-provider");
+		await clickText(".list-row button", /^Edit$/);
+		await until("edit wizard opens", () => page.$(".cp-dialog"));
+		check("edit wizard opens on Step 1 with the normalized URL", await page.$eval('.cp-dialog input[placeholder*="api.example.com"]', (el) => (el as HTMLInputElement).value.endsWith("/v1")));
+		await clickText(".cp-dialog button", /Cancel/);
+		await until("edit wizard closed", async () => !(await page.$(".cp-dialog")), 5000);
+		await page.evaluate(() => {
+			const rows = [...document.querySelectorAll(".list-row")];
+			const row = rows.find((r) => /UI Custom Box/.test(r.textContent ?? ""));
+			const btn = [...(row?.querySelectorAll("button") ?? [])].find((b) => b.textContent?.trim() === "Delete") as HTMLElement | undefined;
+			btn?.click();
+		});
+		await until("confirm delete dialog", () => page.$(".dialog"));
+		await clickText(".dialog button", /^Remove$/);
+		check("deleting custom provider removes it from Settings", await until("removed", () => text(".settings-grid").then((t) => !/UI Custom Box/.test(t)), 8000));
+	} finally {
+		await mockProv.close();
+	}
 }
 
 // ------------------------------------------------------------------ main

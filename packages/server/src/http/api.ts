@@ -6,7 +6,8 @@ import { buildFrame, FRAME_CSP } from "../modules/frame.ts";
 import { bundleFileName, checkBundle, importBundle, makeBundle, parseBundle } from "../modules/bundle.ts";
 import { capabilities } from "../modules/compat.ts";
 import { blueprintInfo, declaredApi, diffFiles, findBlueprint } from "../modules/inspect.ts";
-import { credentials, defaultModel, listModels, listProviders, models } from "../kernel/models.ts";
+import { builtinProviderIds, credentials, customProviders, defaultModel, DEMO_MODEL, listModels, listProviders, models, removeCustomProvider, upsertCustomProvider } from "../kernel/models.ts";
+import { isCustomProviderApi, normalizeCustomBaseUrl, probeCustomProvider, slugifyProviderId, type CustomModelSpec, type CustomProviderSpec } from "../kernel/custom-providers.ts";
 import { home, markSeen, summarize } from "../kernel/home.ts";
 import { oauthLogins } from "../kernel/oauth.ts";
 import { blueprints, modules, HttpError, sessions, sign, users, verify, workspaces, ROLE_RANK, type Role, type User } from "../kernel/system-db.ts";
@@ -138,6 +139,142 @@ export function createApi(): Router {
 		if (credentials.managedByConfig(req.params.id!)) throw new HttpError(409, `The ${req.params.id} key is set in outpost.config.json; change it there.`);
 		if (key) await credentials.modify(req.params.id!, async (current) => ({ ...(current?.type === "api_key" ? current : {}), type: "api_key", key: String(key) }));
 		else await credentials.delete(req.params.id!);
+		return { ok: true };
+	});
+
+	// ------------------------------------------------------------ custom providers
+	const parseCustomModels = (raw: unknown): CustomModelSpec[] => {
+		if (!Array.isArray(raw) || raw.length === 0) throw new HttpError(400, "Select or add at least one model");
+		const out: CustomModelSpec[] = [];
+		const seen = new Set<string>();
+		for (const item of raw.slice(0, 500)) {
+			if (!item || typeof item !== "object") continue;
+			const id = String((item as any).id ?? "").trim().slice(0, 200);
+			if (!id || seen.has(id)) continue;
+			seen.add(id);
+			const name = String((item as any).name ?? id).trim().slice(0, 200) || id;
+			const cw = Number((item as any).contextWindow);
+			const mt = Number((item as any).maxTokens);
+			const c = (item as any).cost;
+			const cost =
+				c && typeof c === "object"
+					? {
+							input: Math.max(0, Number(c.input) || 0),
+							output: Math.max(0, Number(c.output) || 0),
+							cacheRead: Math.max(0, Number(c.cacheRead) || 0),
+							cacheWrite: Math.max(0, Number(c.cacheWrite) || 0),
+						}
+					: undefined;
+			out.push({
+				id,
+				name,
+				reasoning: !!(item as any).reasoning,
+				vision: !!(item as any).vision,
+				contextWindow: Number.isFinite(cw) && cw >= 1024 ? Math.round(cw) : 128_000,
+				maxTokens: Number.isFinite(mt) && mt >= 256 ? Math.round(mt) : 8192,
+				...(cost ? { cost } : {}),
+			});
+		}
+		if (!out.length) throw new HttpError(400, "Select or add at least one valid model");
+		return out;
+	};
+
+	r.post("/api/providers/custom/probe", async (req) => {
+		req.need();
+		const body = await req.body();
+		if (!isCustomProviderApi(body.api)) throw new HttpError(400, "Unsupported API format");
+		let baseUrl: string;
+		try {
+			baseUrl = normalizeCustomBaseUrl(body.api, String(body.baseUrl ?? ""));
+		} catch (e) {
+			throw new HttpError(400, (e as Error).message);
+		}
+		let apiKey = typeof body.apiKey === "string" && body.apiKey.trim() ? body.apiKey.trim() : undefined;
+		if (!apiKey && typeof body.id === "string" && body.id.trim()) {
+			const cred = await credentials.read(body.id.trim());
+			if (cred?.type === "api_key" && cred.key) apiKey = cred.key;
+		}
+		return await probeCustomProvider({ api: body.api, baseUrl, apiKey });
+	});
+
+	r.post("/api/providers/custom", async (req) => {
+		req.need();
+		const body = await req.body();
+		const name = String(body.name ?? "").trim().slice(0, 80);
+		if (!name) throw new HttpError(400, "Provider name is required");
+		if (!isCustomProviderApi(body.api)) throw new HttpError(400, "Unsupported API format");
+		let baseUrl: string;
+		try {
+			baseUrl = normalizeCustomBaseUrl(body.api, String(body.baseUrl ?? ""));
+		} catch (e) {
+			throw new HttpError(400, (e as Error).message);
+		}
+		const keyless = !!body.keyless;
+		const apiKey = typeof body.apiKey === "string" ? body.apiKey.trim() : "";
+		if (!keyless && !apiKey) throw new HttpError(400, "Enter an API key or enable keyless mode");
+		const list = parseCustomModels(body.models);
+
+		const reserved = new Set([...builtinProviderIds(), DEMO_MODEL.provider]);
+		const existing = new Set(customProviders.list().map((c) => c.id));
+		let id: string;
+		if (typeof body.id === "string" && body.id.trim()) {
+			id = body.id.trim().toLowerCase();
+			if (!/^[a-z0-9][a-z0-9-]{0,47}$/.test(id)) throw new HttpError(400, "Provider id must use lowercase letters, digits, and hyphens");
+			if (reserved.has(id) || existing.has(id)) throw new HttpError(409, `Provider id "${id}" is already in use`);
+		} else {
+			id = slugifyProviderId(name, existing, reserved);
+		}
+
+		if (apiKey) {
+			await credentials.modify(id, async () => ({ type: "api_key", key: apiKey }));
+		}
+		const now = Date.now();
+		const spec: CustomProviderSpec = { id, name, api: body.api, baseUrl, ...(keyless ? { keyless: true } : {}), models: list, createdAt: now, updatedAt: now };
+		return { provider: upsertCustomProvider(spec) };
+	});
+
+	r.put("/api/providers/custom/:id", async (req) => {
+		req.need();
+		const id = req.params.id!;
+		const cur = customProviders.get(id);
+		if (!cur) throw new HttpError(404, "No such custom provider");
+		const body = await req.body();
+		const name = String(body.name ?? "").trim().slice(0, 80);
+		if (!name) throw new HttpError(400, "Provider name is required");
+		if (!isCustomProviderApi(body.api)) throw new HttpError(400, "Unsupported API format");
+		let baseUrl: string;
+		try {
+			baseUrl = normalizeCustomBaseUrl(body.api, String(body.baseUrl ?? ""));
+		} catch (e) {
+			throw new HttpError(400, (e as Error).message);
+		}
+		const keyless = !!body.keyless;
+		const list = parseCustomModels(body.models);
+		const apiKey = typeof body.apiKey === "string" ? body.apiKey.trim() : undefined;
+		if (apiKey) {
+			if (credentials.managedByConfig(id)) throw new HttpError(409, `The ${id} key is set in outpost.config.json; change it there.`);
+			await credentials.modify(id, async (prev) => ({ ...(prev?.type === "api_key" ? prev : {}), type: "api_key", key: apiKey }));
+		} else if (keyless && body.apiKey === "") {
+			if (!credentials.managedByConfig(id)) await credentials.delete(id);
+		} else if (!keyless && !(await credentials.read(id))) {
+			throw new HttpError(400, "Enter an API key or enable keyless mode");
+		}
+		const spec: CustomProviderSpec = {
+			...cur,
+			name,
+			api: body.api,
+			baseUrl,
+			...(keyless ? { keyless: true } : {}),
+			models: list,
+			updatedAt: Date.now(),
+		};
+		if (!keyless) delete spec.keyless;
+		return { provider: upsertCustomProvider(spec) };
+	});
+
+	r.delete("/api/providers/custom/:id", async (req) => {
+		req.need();
+		if (!(await removeCustomProvider(req.params.id!))) throw new HttpError(404, "No such custom provider");
 		return { ok: true };
 	});
 

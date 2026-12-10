@@ -451,7 +451,24 @@ a.attachment:hover { border-color: var(--line-2); box-shadow: var(--shadow); }
 .mp-id { grid-area: id; font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mp-tags { grid-area: tags; display: flex; gap: 4px; }
 .mp-tags span { font-size: 10px; padding: 1px 6px; border-radius: 99px; background: var(--paper-2); color: var(--muted); }
-.mp-dialog input[type="checkbox"] { accent-color: var(--signal); width: 15px; height: 15px; }
+.mp-dialog input[type="checkbox"],
+.cp-dialog input[type="checkbox"] { accent-color: var(--signal); width: 15px; height: 15px; }
+
+/* Custom provider wizard */
+.dialog.cp-dialog { width: min(740px, 94vw); max-height: 84vh; top: 8vh; display: flex; flex-direction: column; overflow-y: auto; }
+.cp-list { flex: 1; min-height: 180px; max-height: 380px; overflow-y: auto; border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
+.cp-row { padding: 10px 12px; display: grid; gap: 8px; }
+.cp-row + .cp-row { border-top: 1px solid var(--line); }
+.cp-row:not(.selected) { opacity: .68; }
+.cp-row-top { display: flex; align-items: flex-start; gap: 10px; }
+.cp-row-top input[type="checkbox"] { margin-top: 4px; }
+.cp-id-col { flex: 1; min-width: 0; display: grid; gap: 4px; }
+.cp-id { font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cp-name-input { padding: 4px 8px; font-size: 13.5px; }
+.cp-caps { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; padding-left: 25px; font-size: 12.5px; }
+.cp-cap { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+.cp-num-wrap { display: inline-flex; align-items: center; gap: 5px; }
+.cp-num { width: 88px; padding: 3px 6px; font-size: 12px; }
 
 /* Double-click-to-rename labels (module title, chat title) */
 .renamable { cursor: text; border-radius: 4px; }

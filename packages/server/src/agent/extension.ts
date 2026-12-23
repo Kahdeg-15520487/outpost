@@ -1,4 +1,4 @@
-import { Type } from "@earendil-works/pi-ai";
+import { Type } from "typebox";
 import { assess, compatGuide, detectRequires } from "../modules/compat.ts";
 import { configure, defineExtension, defineTool, section, type Extension, type ToolExecutionApi } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord";

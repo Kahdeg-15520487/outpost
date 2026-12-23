@@ -1,4 +1,4 @@
-import { Type } from "@earendil-works/pi-ai";
+import { Type } from "typebox";
 import { defineTool } from "@earendil-works/pi-durable";
 import { modules as moduleDb } from "../kernel/system-db.ts";
 import type { Workspace } from "../kernel/workspace.ts";

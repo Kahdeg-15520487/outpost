@@ -38,7 +38,7 @@ const oldSource = defineDocFamily<any, null>({ kind: "os.gadget.source", version
 const oldState = defineDocFamily<any, null>({ kind: "os.gadget.state", version: 1, scope: "session", family: true, initial: () => ({ kv: {} }), checkpointWhen: () => false });
 const oldGrants = defineDoc<any>({ kind: "os.grants", version: 1, scope: "session", initial: () => ({ grants: {}, requests: {} }), checkpointWhen: () => false });
 const store = await openNodeSqliteStorage(join(source, "workspaces", "w_1.sqlite"));
-const h = await Harness.open(store, { models: createModels({}), registry: createRegistry() }, ctx);
+const h = await Harness.open(store, { models: createModels({}) as any, registry: createRegistry() }, ctx);
 try {
 	await h.commit(async (tx) => {
 		const src = await tx.doc(oldSource, "g_1", null); src.files = files; src.revision = 1;
@@ -81,7 +81,7 @@ try {
 		const bp = JSON.parse(d.prepare("SELECT files FROM blueprints").get()!.files as string);
 		check("blueprint scripts migrate but prose and vendored code do not", bp["index.html"].includes("module.api.get()") && bp["index.html"].includes("My gadget project") && bp["vendor.bundle.js"] === files["vendor.bundle.js"]);
 	} finally { d.close(); }
-	const newH = await Harness.open(await openNodeSqliteStorage(join(dest, "workspaces", "w_1.sqlite")), { models: createModels({}), registry: createRegistry() }, ctx);
+	const newH = await Harness.open(await openNodeSqliteStorage(join(dest, "workspaces", "w_1.sqlite")), { models: createModels({}) as any, registry: createRegistry() }, ctx);
 	try {
 		const { ModuleSourceDoc, ModuleStateDoc, GrantsDoc } = await import("../src/kernel/docs.ts");
 		const src = await newH.snapshot(ModuleSourceDoc, "g_1", ctx);

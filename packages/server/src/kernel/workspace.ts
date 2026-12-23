@@ -113,7 +113,8 @@ export class Workspace {
 		const harness = await Harness.open(
 			storage,
 			{
-				models,
+				// pi-durable 1.4 pins pi-ai 1.4 for its types; the live registry uses pi-ai 1.11 for the new model catalog.
+				models: models as any,
 				registry,
 				identity: { attribution: { name: "Outpost", url: "https://github.com/Kahdeg-15520487/outpost" } },
 				// Mission agents' file/bash tools run in their own worktree (their agent `cwd`).

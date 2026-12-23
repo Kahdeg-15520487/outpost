@@ -10,7 +10,7 @@
  * user's judgement on a document they read, and an assistant able to approve its own mission's requirements
  * would make the gate decorative. `mission_read` reports a pending gate instead, so the chat can point at it.
  */
-import { Type } from "@earendil-works/pi-ai";
+import { Type } from "typebox";
 import { defineTool } from "@earendil-works/pi-durable";
 import { defaultModel } from "../kernel/models.ts";
 import { users, type User } from "../kernel/system-db.ts";
